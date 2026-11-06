@@ -24,6 +24,11 @@ export type SessionConfig = {
   context: Record<string, unknown>
   /** 端点检测开不开（settings.endpoint）。关着时调用方要在停顿后自己调 finalize() */
   endpoint: boolean
+  /**
+   * 一个字不丢（和 meeting-notes 一样）：网络慢时把声音攒着补发，不丢、也不因为落后而重连。
+   * 「准」用这个，「快」不用（见下面「实时字幕要的是跟得上」那一段）。代价是网络差时会越落越后
+   */
+  lossless?: boolean
 }
 
 export type SessionStatus = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'error'
@@ -39,8 +44,17 @@ export type SessionEvents = {
 // 这段原先是从 meeting-notes 原样搬来的：断线时攒 60 秒、连上后全部补发，网络卡住时在 WebSocket 里无限堆。
 // 真机诊断读数（0.1.4，蜂窝网络）：压着 86 秒音频没发出去、识别落后 34 秒。每卡一次就永久落后一截，
 // 只有退出重进才清得掉 —— 这就是「用几分钟后延迟越来越高」。hear 不录不存，丢几个字无所谓，所以三处都改成丢：
-/** 没连上时只留最后这么多音频（1 秒）：够把重连那一下的头一个字接上，不会一连上就落后 */
-const BACKLOG_BYTES = 32000 * 1
+// ── 但「准」（cfg.lossless）照 meeting-notes 的做法：一个字不丢 ──
+// 用户反馈：同样是实时翻译，meeting-notes 比 hear 准。两边识别参数一样（同模型、都是停顿 1.2 秒定稿），
+// 差别就在这里：hear 网络一慢就丢声音、落后了就重连（重连还丢掉上下文），meeting-notes 攒着补发。
+// 所以「准」改成和 meeting-notes 一样，「快」留着丢字保速度。两种取向各占一个选项（用户定的）。
+/**
+ * 没连上时只留最后这么多音频（3 秒）：要装得下 main.ts 在「等声音」期间攒的 preroll（也是 3 秒），
+ * 触发连接的那个字才不会缺。连上之后落后这 3 秒很快追平（识别比实时快），够不着 LAG_RESET_MS 那条线
+ */
+const BACKLOG_BYTES = 32000 * 3
+/** 「准」：没连上时攒这么多（60 秒，和 meeting-notes 一样） */
+const BACKLOG_BYTES_LOSSLESS = 32000 * 60
 /** WebSocket 里压着没发出去的音频超过这么多（3 秒）就不再往里塞，新来的直接丢 */
 const MAX_BUFFERED = 32000 * 3
 /** 一直塞不进去这么久：这条连接算是死了，扔掉重连（重连不补发） */
@@ -193,7 +207,7 @@ export class SonioxSession {
         this.lagMs = this.sentBytes / 32 - r.total_audio_proc_ms
         // 落后太多且一直没追上：这条连接上的字幕已经不是「现在」的了，重开
         const now = Date.now()
-        if (this.lagMs <= LAG_RESET_MS) this.lagSince = 0
+        if (this.lagMs <= LAG_RESET_MS || this.cfg.lossless) this.lagSince = 0
         else if (!this.lagSince) this.lagSince = now
         else if (now - this.lagSince > LAG_HOLD_MS && now - this.openedAt > MIN_SESSION_MS) {
           const lag = (this.lagMs / 1000).toFixed(1)
@@ -218,7 +232,7 @@ export class SonioxSession {
     const context = this.cfg.context
     return {
       ...(keyInProtocols(this.cfg.apiKey) ? {} : { api_key: this.cfg.apiKey }),
-      model: 'stt-rt-v5',
+      model: 'stt-rt-v6',
       audio_format: 'pcm_s16le',
       sample_rate: 16000,
       num_channels: 1,
@@ -284,7 +298,7 @@ export class SonioxSession {
     if (!this.wantOpen) return
     const ws = this.ws
     if (ws && ws.readyState === WebSocket.OPEN) {
-      if (ws.bufferedAmount > MAX_BUFFERED) {
+      if (ws.bufferedAmount > MAX_BUFFERED && !this.cfg.lossless) {
         stats.droppedMs += pcm.byteLength / 32
         this.setSlow(true)
         const now = Date.now()
@@ -302,7 +316,8 @@ export class SonioxSession {
     }
     this.backlog.push(pcm)
     this.backlogBytes += pcm.byteLength
-    while (this.backlogBytes > BACKLOG_BYTES && this.backlog.length) {
+    const cap = this.cfg.lossless ? BACKLOG_BYTES_LOSSLESS : BACKLOG_BYTES
+    while (this.backlogBytes > cap && this.backlog.length) {
       const old = this.backlog.shift()!
       this.backlogBytes -= old.byteLength
       stats.droppedMs += old.byteLength / 32

@@ -39,6 +39,19 @@ export type Settings = {
    * 做成开关是因为暗一档的字在强光下够不够清楚因人而异，真机上没来得及验
    */
   tiers: boolean
+  /**
+   * 简洁模式（用户来信：9 行字幕挡视线）：字幕只占顶部 liteRows 行，紧贴顶栏往上放，下面的视野留空。
+   * 翻译时原文／译文只显示一种（liteShow）。开着时 tiers 和 showSource 不起作用
+   */
+  lite: boolean
+  /** 简洁模式显示几行（1–6） */
+  liteRows: number
+  /** 简洁模式开着翻译时显示哪一种：译文（默认）或原话 */
+  liteShow: 'dst' | 'src'
+  /** 朗读：每种语言用哪个音色（voices.ts 的 id）。没选的语言用 defaultVoice */
+  voices: Record<string, string>
+  /** 朗读语速，接口允许 0.7–1.3。默认最快（用户定的） */
+  speakSpeed: number
   mic: 'phone' | 'glasses'
   /** 安静多少分钟后断开 Soniox（省钱）；0＝不断 */
   quietMin: number
@@ -66,8 +79,13 @@ export const DEFAULTS: Settings = {
   hints: 'ja, zh',
   hintsStrict: false,
   tiers: true,
+  lite: false,
+  liteRows: 3,
+  liteShow: 'dst',
+  voices: {},
+  speakSpeed: 1.3,
   mic: 'glasses',
-  quietMin: 2,
+  quietMin: 1,
   clearSec: 15,
   claudeKey: '',
   claudeModel: DEFAULT_AI_MODEL,

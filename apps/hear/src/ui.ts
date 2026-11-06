@@ -22,7 +22,8 @@
 // 文案全部走 i18n.ts 的 t()；换语言时 main.ts 重新调一次 mountUi()。
 import type { Settings } from './settings.ts'
 import type { Item } from './captions.ts'
-import { LANGUAGES, LANG_CODES, parseHints } from './languages.ts'
+import { LANGUAGES, LANG_CODES, parseHints, langName } from './languages.ts'
+import { voicesFor, voiceLabel, defaultVoice, VOICE_IDS } from './voices.ts'
 import { t, LANGS, LANG_NAMES } from './i18n.ts'
 import { listModels, modelChoices, pickModel, type AiModelInfo } from './ai.ts'
 
@@ -34,7 +35,7 @@ export type UiHandlers = {
    * 朗读开关被点了。**在点击的处理函数里同步调**：iOS 只让用户操作里建起来（或恢复）的声音出声，
    * main 要在这里面把 AudioContext 建好
    */
-  onSpeak: (on: boolean) => void
+  onSpeak: (mode: SpeakMode) => void
   onPause: () => void
   onClear: () => void
 }
@@ -65,7 +66,9 @@ let flashTimer: ReturnType<typeof setTimeout> | null = null
  * 朗读译文开着没有。**不保存**：每次打开都是关的，要用户在手机上点一下才开 ——
  * 一是免得没想到的时候从手机外放出声，二是那一下点击正好满足 iOS「页面被点过才能出声」的要求
  */
-let speakOn = false
+/** 手机页上的朗读开关（不保存，每次打开都是关的）：念译文、念原话、不念。两个一起开声音会叠，所以只能开一个 */
+export type SpeakMode = 'dst' | 'src' | ''
+let speakMode: SpeakMode = ''
 let styled = false
 let fitted = false
 
@@ -105,7 +108,7 @@ export function mountUi(settings: Settings, h: UiHandlers) {
         <button id="clear" type="button" class="plain">${t('clear')}</button>
         <button id="open" type="button" class="plain">${t('settings')}</button>
       </div>
-      <div id="speak-row" class="line speak-row" hidden><label class="what" for="speak">${t('speak')}<small>${t('speak.one')}</small></label>${sw('speak', speakOn)}</div>
+      <div id="speak-row" class="line speak-row" hidden><label class="what">${t('speak')}<small id="speak-hint"></small></label>${seg('speakMode', speakMode || 'off', [['off', t('speak.off')], ['src', t('speak.src')], ['dst', t('speak.dst')]])}</div>
     </div>
 
     <section id="ai-box" class="ai-live" hidden>
@@ -129,12 +132,16 @@ export function mountUi(settings: Settings, h: UiHandlers) {
     </main>
 
     <section id="sheet" class="sheet" hidden>
-      <div class="sheet-head"><h2>${t('settings')}</h2><button id="save" type="button" class="go">${t('save')}</button></div>
+      <div class="sheet-head"><h2>${t('settings')}</h2><span id="saved" class="saved" aria-live="polite"></span></div>
 
       <div class="group"><h3>${t('grp.tr')}</h3>
         ${line(t('translate'), '', `<select id="target"><option value=""${sel('', tv)}>${t('translate.off')}</option>${LANGUAGES.map((l) => `<option value="${l.code}"${sel(l.code, tv)}>${esc(l.name)} (${l.code})</option>`).join('')}</select>`, 'target')}
-        ${line(t('showSrc'), t('showSrc.one'), sw('showSrc', settings.showSource), 'showSrc')}
         ${line(t('tgtSpeech'), t('tgtSpeech.one'), sw('tgtSpeech', settings.showTargetSpeech), 'tgtSpeech')}
+      </div>
+
+      <div class="group"><h3>${t('grp.speak')}</h3>
+        ${line(t('speed'), t('speed.hint'), `<select id="speakSpeed">${[0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3].map((n) => `<option value="${n}"${sel(String(n), String(settings.speakSpeed))}>${n === 1 ? t('speed.normal') : n === 1.3 ? t('speed.fastest') : n.toFixed(1)}</option>`).join('')}</select>`, 'speakSpeed')}
+        <div id="voices">${voiceRows(settings)}</div>
       </div>
 
       <div class="group"><h3>${t('grp.rec')}</h3>
@@ -145,6 +152,10 @@ export function mountUi(settings: Settings, h: UiHandlers) {
       </div>
 
       <div class="group"><h3>${t('grp.glass')}</h3>
+        ${line(t('lite'), t('lite.hint'), sw('lite', settings.lite), 'lite')}
+        ${line(t('lite.rows'), '', `<select id="liteRows">${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}"${sel(String(n), String(settings.liteRows))}>${n}</option>`).join('')}</select>`, 'liteRows')}
+        ${line(t('lite.show'), '', seg('liteShow', settings.liteShow, [['dst', t('lite.dst')], ['src', t('lite.src')]]))}
+        ${line(t('showSrc'), t('showSrc.one'), sw('showSrc', settings.showSource), 'showSrc')}
         ${line(t('tiers'), t('tiers.hint'), sw('tiers', settings.tiers), 'tiers')}
         ${line(t('clearSec'), t('clearSec.hint'), `<input id="clearSec" class="num" type="number" inputmode="numeric" min="0" max="600" step="1" value="${settings.clearSec}" />`, 'clearSec')}
       </div>
@@ -167,19 +178,39 @@ export function mountUi(settings: Settings, h: UiHandlers) {
     </section>
     </div>`
 
-  for (const id of ['state', 'mark', 'status', 'note', 'diag', 'acts', 'speak-row', 'pause', 'open', 'ai-box', 'ai-info', 'ai-text', 'first', 'log', 'cap-list', 'cap-empty', 'sheet']) el[id] = $(id)
+  for (const id of ['state', 'mark', 'status', 'note', 'diag', 'acts', 'speak-row', 'speak-hint', 'pause', 'open', 'ai-box', 'ai-info', 'ai-text', 'first', 'log', 'cap-list', 'cap-empty', 'sheet', 'saved']) el[id] = $(id)
   shownSig = []
   // 点版本号：开关诊断读数（排查「用久了延迟变高」用，平时不显示）。读数出在状态下面
   $('ver').onclick = () => { diagOn = !diagOn; el.diag.hidden = !diagOn; el.diag.textContent = '' }
   $<HTMLButtonElement>('pause').onclick = () => handlers.onPause()
   $<HTMLButtonElement>('clear').onclick = () => handlers.onClear()
-  $<HTMLInputElement>('speak').onchange = (e) => { speakOn = (e.target as HTMLInputElement).checked; handlers.onSpeak(speakOn) }
+  // 朗读三选一。「译文」在翻译关着时按得动，但不会选上：带你去设置里选翻译语言（正在听的话先得暂停）
+  for (const r of document.querySelectorAll<HTMLInputElement>('input[name="speakMode"]')) {
+    r.onchange = () => {
+      if (r.value === 'dst' && !(cur.translate && !!cur.target)) {
+        setSpeakRadio(speakMode)
+        if (locked) { flash(t('speak.needTrLive')); return }
+        view = 'settings'
+        syncView()
+        void refreshModels()
+        flash(t('speak.needTr'))
+        const target = $<HTMLSelectElement>('target')
+        target.scrollIntoView({ block: 'center' })
+        target.focus()
+        return
+      }
+      speakMode = r.value === 'src' || r.value === 'dst' ? r.value : ''
+      handlers.onSpeak(speakMode)
+    }
+  }
   // 设置：正在听的时候进不去。按钮不真的 disabled（那样点了没有任何反应，不知道为什么），而是点了告诉你要先暂停
   $<HTMLButtonElement>('open').onclick = () => {
     if (locked) { flash(t('settings.locked')); return }
+    // 设置改一项存一项（见 commit），所以「关闭」就只是关闭。
+    // 0.4.0 曾经是「保存」「关闭」两个按钮只有一个真的生效，用户几次忘了按保存；0.4.1 让关闭也保存，还是让人提心吊胆 —— 干脆不要保存这一步
     view = view === 'settings' ? 'log' : 'settings'
     syncView()
-    if (view === 'settings') void refreshModels()
+    void refreshModels()
   }
   // 填完 Claude Key 离开输入框：用新 Key 再查一次
   $<HTMLInputElement>('claudeKey').addEventListener('change', () => void refreshModels())
@@ -209,17 +240,31 @@ export function mountUi(settings: Settings, h: UiHandlers) {
   const target = $<HTMLSelectElement>('target')
   const showSrc = $<HTMLInputElement>('showSrc')
   const tgtSpeech = $<HTMLInputElement>('tgtSpeech')
+  // 简洁模式关着时它的两项不起作用；翻译关着时「翻译时显示」也不起作用；简洁模式开着时「最新两行更亮」「同时显示原话」不起作用
+  const lite = $<HTMLInputElement>('lite')
+  const liteRows = $<HTMLSelectElement>('liteRows')
+  const liteShowLine = document.querySelector('input[name="liteShow"]')!.closest('.line')!
+  const tiers = $<HTMLInputElement>('tiers')
   const syncTr = () => {
     const off = target.value === ''
+    const on = lite.checked
     showSrc.disabled = tgtSpeech.disabled = off
-    showSrc.closest('.line')!.classList.toggle('off', off)
+    showSrc.closest('.line')!.classList.toggle('off', off || on)
     tgtSpeech.closest('.line')!.classList.toggle('off', off)
+    liteRows.disabled = !on
+    liteRows.closest('.line')!.classList.toggle('off', !on)
+    liteShowLine.classList.toggle('off', !on || off)
+    for (const r of document.querySelectorAll<HTMLInputElement>('input[name="liteShow"]')) r.disabled = !on || off
+    tiers.closest('.line')!.classList.toggle('off', on)
   }
   target.onchange = syncTr
+  lite.onchange = syncTr
   syncTr()
 
   const picked = (name: string) => (document.querySelector(`input[name="${name}"]:checked`) as HTMLInputElement | null)?.value ?? ''
-  $<HTMLButtonElement>('save').onclick = () => {
+  // 每改一项就存一项：表单里任何控件 change 了就把整份设置收一遍交给 main。没有「保存」按钮，也就没有「忘了保存」
+  const commit = () => {
+    const prev = cur
     const tgt = target.value
     // 从 cur 展开：表单里没有的字段（epV 这种内部记号）要原样带着。0.1.12 是从头拼的，把 epV 弄丢了，
     // 结果每次保存后下一次启动都会把「一句话什么时候定稿」改回「准」
@@ -235,7 +280,12 @@ export function mountUi(settings: Settings, h: UiHandlers) {
       endpoint: picked('endpoint') === 'fast',
       hints: parseHints($<HTMLInputElement>('hints').value).join(', '),
       hintsStrict: $<HTMLInputElement>('strict').checked,
-      tiers: $<HTMLInputElement>('tiers').checked,
+      tiers: tiers.checked,
+      lite: lite.checked,
+      liteRows: Math.max(1, Math.min(6, Number(liteRows.value) || 3)),
+      liteShow: picked('liteShow') === 'src' ? 'src' : 'dst',
+      speakSpeed: Math.max(0.7, Math.min(1.3, Number($<HTMLSelectElement>('speakSpeed').value) || 1.3)),
+      voices: Object.fromEntries([...document.querySelectorAll<HTMLSelectElement>('#voices select[data-lang]')].filter((x) => VOICE_IDS.has(x.value)).map((x) => [x.dataset.lang!, x.value])),
       mic: picked('mic') === 'phone' ? 'phone' : 'glasses',
       quietMin: Math.max(0, Math.min(60, Number($<HTMLInputElement>('quiet').value) || 0)),
       clearSec: Math.max(0, Math.min(600, Math.round(Number($<HTMLInputElement>('clearSec').value) || 0))),
@@ -243,11 +293,14 @@ export function mountUi(settings: Settings, h: UiHandlers) {
       claudeModel: pickModel(modelChoices(cur.claudeModels ?? []), $<HTMLSelectElement>('claudeModel').value),
     }
     cur = next
-    view = 'log'
+    // 翻译目标或周围语言变了，音色那几行跟着变（一种语言一行）
+    const vb = $('voices')
+    if (vb && voiceLangs(next).join() !== voiceLangs(prev).join()) vb.innerHTML = voiceRows(next)
     handlers.onSave(next)   // 换了界面语言的话 main.ts 会重新 mountUi，下面两行落在新的页面上
     syncView()
-    flash(t('saved'))
+    showSaved()
   }
+  $('sheet').addEventListener('change', commit)
   injectStyles()
   fitViewport()
   paintStatus()
@@ -303,6 +356,34 @@ function fillModels(found: AiModelInfo[], want: string) {
 }
 
 // ── 下面那一截显示哪一个 ──
+/** 朗读会碰到哪些语言：翻译目标 + 周围会说的语言 */
+function voiceLangs(s: Settings): string[] {
+  return [...new Set([...(s.translate && s.target ? [s.target] : []), ...parseHints(s.hints)])]
+}
+/** 每种语言一行音色下拉框 */
+function voiceRows(s: Settings): string {
+  const sel = (v: string, c: string) => (v === c ? ' selected' : '')
+  return voiceLangs(s).map((code) => {
+    const picked = s.voices[code] ?? defaultVoice(code)
+    const opts = voicesFor(code).map((x) => `<option value="${x.id}"${sel(x.id, picked)}>${esc(voiceLabel(x))}</option>`).join('')
+    return `<div class="line"><label class="what" for="voice-${code}">${t('voice.for', { l: langName(code) })}</label><select id="voice-${code}" data-lang="${code}">${opts}</select></div>`
+  }).join('')
+}
+
+let savedTimer: ReturnType<typeof setTimeout> | null = null
+function showSaved() {
+  if (!el.saved) return
+  el.saved.textContent = t('saved')
+  el.saved.classList.add('on')
+  if (savedTimer) clearTimeout(savedTimer)
+  savedTimer = setTimeout(() => el.saved?.classList.remove('on'), 1500)
+}
+
+function setSpeakRadio(m: SpeakMode) {
+  const r = document.querySelector<HTMLInputElement>(`input[name="speakMode"][value="${m || 'off'}"]`)
+  if (r) r.checked = true
+}
+
 function syncView() {
   if (!el.first) return
   const first = needKey()
@@ -310,11 +391,16 @@ function syncView() {
   const settings = !first && view === 'settings'
   el.first.hidden = !first
   el.acts.hidden = first
-  // 朗读只在开着翻译时有意义：不翻译就不显示这个开关
-  el['speak-row'].hidden = first || !(cur.translate && !!cur.target)
+  // 朗读：有 Key 就在。「译文」要开着翻译才有东西可念：翻译关着时那一格淡一点（点了会带去开翻译，见 mountUi）
+  el['speak-row'].hidden = first
+  const trOn = cur.translate && !!cur.target
+  document.querySelector<HTMLInputElement>('input[name="speakMode"][value="dst"]')?.closest('label')?.classList.toggle('dim', !trOn)
+  el['speak-hint'].textContent = t(trOn ? 'speak.hint.tr' : 'speak.hint')
+  if (!trOn && speakMode === 'dst') { speakMode = ''; setSpeakRadio(''); handlers.onSpeak('') }
   el.sheet.hidden = !settings
   el.log.hidden = first || settings
-  el.open.textContent = t(settings ? 'close' : 'settings')
+  // 按钮一直叫「设置」：面板开着时高亮、再点收起。0.4.1 开着时改叫「关闭」，看着像要确认什么，用户总以为得先保存
+  el.open.setAttribute('aria-expanded', settings ? 'true' : 'false')
   el.open.classList.toggle('on', settings)
   el.open.classList.toggle('locked', locked)
   el.open.setAttribute('aria-disabled', locked ? 'true' : 'false')
@@ -472,109 +558,121 @@ function injectStyles() {
   const style = document.createElement('style')
   style.textContent = `
     :root { color-scheme: dark;
-      --bg: #111111; --text: #FFFFFF; --said: #CFCFCB; --dim: #8A8A8A; --rule: rgba(255,255,255,.10);
-      --input: rgba(255,255,255,.08); --accent: #FEF991; --on-accent: #232323; --bad: #FF7A6B; }
-    html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--bg); color: var(--text);
-      font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "PingFang SC", system-ui, sans-serif;
-      letter-spacing: -0.01em; -webkit-text-size-adjust: 100%; }
+      /* 石墨底、暖白字；眼镜的荧光绿只出现在「镜片」和正在听的记号里，按钮一律暖白 */
+      --bg: #15181A; --ink: #F2F0EA; --said: #C3C5BF; --faint: #7E827D; --rule: rgba(242,240,234,.12);
+      --well: rgba(242,240,234,.07); --on-ink: #15181A; --lens: #9BE88C; --warn: #F0B44C;
+      /* 强调色（0.3.x 的那个黄）：主按钮、开关、链接、AI 的那条边。0.4.0 重做手机页时拿掉了，用户要回来 */
+      --accent: #FEF991; --on-accent: #232323; }
+    html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--bg); color: var(--ink);
+      font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "PingFang SC", system-ui, sans-serif;
+      -webkit-text-size-adjust: 100%; font-variant-numeric: tabular-nums; }
     #app { display: block; text-align: left; padding: 0; height: auto; }
     [hidden] { display: none !important; }
-    button, input, select { font: inherit; letter-spacing: 0; color: inherit; }
+    button, input, select { font: inherit; color: inherit; }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
     /* 外壳：高度＝键盘上方还剩的高度（fitViewport 写 --vvh）。上面一截固定，下面一截自己滚 */
     .page { height: var(--vvh, 100dvh); display: flex; flex-direction: column; max-width: 640px; margin: 0 auto; }
-    .top { flex: none; padding: 20px 20px 16px; border-bottom: 1px solid var(--rule); }
-    .head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-    h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; margin: 0; }
-    .ver { background: none; border: 0; padding: 6px 0 6px 12px; font-size: 13px; color: var(--dim); }
-    .state { margin-top: 6px; display: flex; gap: 9px; align-items: baseline; }
-    .mark { flex: none; width: 1.1em; text-align: center; font-weight: 700; }
-    .state.live .mark { color: var(--accent); }
-    .state.idle { color: var(--dim); }
-    .state.bad { color: var(--bad); }
-    .sub { margin: 2px 0 0 calc(1.1em + 9px); font-size: 13px; line-height: 1.45; color: var(--dim); letter-spacing: 0; }
-    .sub.warn { color: var(--bad); }
-    .sub.say { color: var(--text); }
-    .diag { margin: 6px 0 0; font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--dim); white-space: pre-wrap; letter-spacing: 0; }
+    .top { flex: none; padding: 12px 20px 18px; border-bottom: 1px solid var(--rule); }
+    .head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+    h1 { font-size: 17px; font-weight: 600; letter-spacing: .01em; line-height: 1.3; margin: 0; }
+    .ver { background: none; border: 0; padding: 4px 0 4px 12px; font-size: 13px; color: var(--faint); }
+
+    /* 镜片：眼镜 576×288 的画面等比缩到手机宽度。1cqw＝宽度的 1%，行距 28px → 4.86cqw，三块的高度和 layout.ts 的 BOX 一致。
+       不重新折行（white-space: pre），超出就裁掉，和眼镜一样 */
+
+    /* 状态：一句话，大字。正在听时前面的记号呼吸 —— 听不见的人靠它知道程序活着 */
+    .state { margin-top: 16px; display: flex; gap: 10px; align-items: baseline; font-size: 20px; font-weight: 600; line-height: 1.3; }
+    .mark { flex: none; width: 20px; text-align: center; font-weight: 700; }
+    .state.live .mark { color: var(--lens); animation: breathe 2.4s ease-in-out infinite; }
+    .state.idle { color: var(--said); }
+    .state.bad { color: var(--warn); }
+    @keyframes breathe { 50% { opacity: .3; } }
+    .sub { margin: 4px 0 0 30px; font-size: 14px; line-height: 1.5; color: var(--faint); }
+    .sub.warn { color: var(--warn); }
+    .sub.say { color: var(--ink); }
+    .diag { margin: 6px 0 0 30px; font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--faint); white-space: pre-wrap; }
     .acts { display: flex; gap: 10px; margin-top: 16px; }
     .speak-row { margin: 14px 0 0; }
-    .acts button, .sheet-head button, .key-wrap button { height: 48px; padding: 0 16px; border-radius: 12px; font-size: 16px; font-weight: 500; white-space: nowrap; }
+    .acts button, .sheet-head button, .key-wrap button { height: 50px; padding: 0 18px; border-radius: 14px; font-size: 16px; font-weight: 500; white-space: nowrap; }
     .go { flex: 1; background: var(--accent); color: var(--on-accent); border: 0; font-weight: 600; }
-    .stop { flex: 1; background: var(--input); color: var(--text); border: 0; }
-    .plain { background: transparent; color: var(--text); border: 1px solid var(--rule); }
-    .plain.on { border-color: var(--text); }
-    .plain.locked { color: #5A5A5A; border-color: rgba(255,255,255,.06); }
+    .stop { flex: 1; background: var(--well); color: var(--ink); border: 0; }
+    .plain { background: transparent; color: var(--ink); border: 1px solid var(--rule); }
+    .plain.on { border-color: var(--accent); color: var(--accent); }
+    .plain.locked { color: var(--faint); border-color: rgba(242,240,234,.06); }
 
     /* 正在写的 AI 回答：钉在记录上方 */
     .ai-live { flex: none; margin: 14px 20px 0; padding-left: 14px; border-left: 2px solid var(--accent); }
-    .who { font-size: 13px; color: var(--dim); letter-spacing: 0; }
-    .ai-text { font-size: 18px; line-height: 1.45; white-space: pre-wrap; word-break: break-word;
+    .who { font-size: 13px; color: var(--faint); }
+    .ai-text { font-size: 18px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
       max-height: 34vh; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
 
     /* 记录：页面本身就是它，不套卡片。话少的时候靠下放（::before 把它们顶下去），最新的字贴着底 */
     .log { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-    .empty { padding: 26px 20px; color: var(--dim); }
+    .empty { padding: 28px 20px; color: var(--faint); max-width: 36em; }
     .empty p { margin: 0 0 12px; }
     .empty p:first-child { font-size: 18px; color: var(--said); }
     .cap-list { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
-      display: flex; flex-direction: column; padding: 18px 20px 0; }
+      display: flex; flex-direction: column; padding: 20px 20px 0; }
     .cap-list::before { content: ''; flex: 1 0 0; }
     .cap-list::after { content: ''; flex: none; height: calc(6px + env(safe-area-inset-bottom)); }
-    .utt { flex: none; margin: 0 0 18px; padding-left: 16px; position: relative; white-space: pre-wrap; word-break: break-word; }
-    .utt.turn::before { content: '•'; position: absolute; left: 0; top: 0; color: var(--dim); }
-    .u-src { font-size: 14px; line-height: 1.5; color: var(--dim); letter-spacing: 0; }
-    .u-dst { font-size: 18px; line-height: 1.45; color: var(--said); }
+    .utt { flex: none; margin: 0 0 16px; white-space: pre-wrap; word-break: break-word; }
+    /* 换了说话人：一道短横线，像剧本里的对白破折号 */
+    .utt.turn { margin-top: 6px; }
+    .utt.turn::before { content: ''; display: block; width: 28px; height: 1px; background: var(--faint); margin-bottom: 12px; }
+    .u-src { font-size: 14px; line-height: 1.55; color: var(--faint); }
+    .u-dst { font-size: 18px; line-height: 1.5; color: var(--said); margin-top: 2px; }
     .utt.ai { padding-left: 14px; border-left: 2px solid var(--accent); }
-    .utt.ai .u-dst { color: var(--text); }
+    .utt.ai .u-dst { color: var(--ink); }
     /* 正在说的那一句：整页最大的字 */
     .cap-list.listening .utt.say:last-child .u-src { font-size: 15px; }
-    .cap-list.listening .utt.say:last-child .u-dst { font-size: 24px; line-height: 1.35; font-weight: 500; color: var(--text); letter-spacing: -0.02em; }
+    .cap-list.listening .utt.say:last-child .u-dst { font-size: 26px; line-height: 1.35; font-weight: 500; color: var(--ink); font-feature-settings: "palt"; }
 
     /* 第一次打开 */
     .first { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding: 24px 20px 30vh; }
-    .lead { margin: 0 0 20px; font-size: 18px; line-height: 1.5; }
+    .lead { margin: 0 0 22px; font-size: 19px; line-height: 1.5; max-width: 30em; }
     .first .acts { margin-top: 20px; }
 
     /* 设置 */
     .sheet { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding-bottom: 30vh; }
     .sheet-head { position: sticky; top: 0; z-index: 1; background: var(--bg); display: flex; align-items: center; gap: 12px;
       padding: 12px 20px; border-bottom: 1px solid var(--rule); }
-    .sheet-head h2 { flex: 1; margin: 0; font-size: 18px; font-weight: 600; }
-    .sheet-head button { flex: none; height: 40px; padding: 0 20px; }
-    .saved { font-size: 13px; color: var(--dim); }
-    .group { padding: 18px 20px 6px; border-bottom: 1px solid var(--rule); }
-    .group h3 { margin: 0 0 12px; font-size: 13px; font-weight: 400; color: var(--dim); letter-spacing: 0; }
+    .sheet-head h2 { flex: 1; margin: 0; font-size: 17px; font-weight: 600; }
+    .saved { font-size: 13px; color: var(--faint); opacity: 0; transition: opacity .2s; }
+    .saved.on { opacity: 1; }
+    .group { padding: 22px 20px 8px; border-bottom: 1px solid var(--rule); }
+    .group h3 { margin: 0 0 14px; font-size: 15px; font-weight: 600; }
     .line { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 48px; margin-bottom: 12px; }
-    .line.off { opacity: .4; }
+    .line.off { opacity: .38; }
     .what { flex: 1; min-width: 0; }
-    .what small, .hint { display: block; margin: 2px 0 0; font-size: 13px; line-height: 1.45; color: var(--dim); letter-spacing: 0; }
+    .what small, .hint { display: block; margin: 2px 0 0; font-size: 13px; line-height: 1.5; color: var(--faint); }
     .field { margin-bottom: 14px; }
     .field > label { display: block; margin-bottom: 6px; }
-    .first .field > label { font-size: 13px; color: var(--dim); letter-spacing: 0; }
+    .first .field > label { font-size: 13px; color: var(--faint); }
     .hint { margin-top: 8px; }
     .hint a { color: var(--accent); text-underline-offset: 3px; }
-    .url { color: var(--text); user-select: all; -webkit-user-select: all; }
-    input[type=text], input[type=password], input[type=number], select { height: 48px; border: 0; border-radius: 12px; background: var(--input);
+    .url { color: var(--ink); user-select: all; -webkit-user-select: all; }
+    input[type=text], input[type=password], input[type=number], select { height: 48px; border: 0; border-radius: 12px; background: var(--well);
       padding: 0 14px; font-size: 16px; box-sizing: border-box; }
     .field input[type=text], .field input[type=password] { width: 100%; }
     .line select { flex: none; max-width: 52%; height: 40px; border-radius: 10px; padding: 0 12px; }
     .num { flex: none; width: 84px; height: 40px; border-radius: 10px; text-align: center; }
     .key-wrap { display: flex; gap: 8px; } .key-wrap input { flex: 1; min-width: 0; }
-    /* 开关 */
+    /* 开关：开＝暖白，和主按钮同一种「亮」 */
     .sw { flex: none; appearance: none; -webkit-appearance: none; margin: 0; width: 50px; height: 30px; border-radius: 15px;
-      background: rgba(255,255,255,.16); position: relative; transition: background .15s; }
-    .sw::after { content: ''; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #D8D8D8; transition: left .15s; }
+      background: rgba(242,240,234,.18); position: relative; transition: background .15s; }
+    .sw::after { content: ''; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #CFCFC9; transition: left .15s; }
     .sw:checked { background: var(--accent); }
     .sw:checked::after { left: 23px; background: var(--on-accent); }
     /* 二选一 */
-    .seg { flex: none; display: flex; background: var(--input); border-radius: 10px; padding: 3px; }
+    .seg { flex: none; display: flex; background: var(--well); border-radius: 10px; padding: 3px; }
     .seg label { position: relative; }
     .seg input { position: absolute; opacity: 0; inset: 0; margin: 0; }
-    .seg span { display: flex; align-items: center; height: 34px; padding: 0 14px; border-radius: 8px; font-size: 15px; color: var(--dim); }
-    .seg input:checked + span { background: #3A3A3A; color: var(--text); }
+    .seg span { display: flex; align-items: center; height: 34px; padding: 0 14px; border-radius: 8px; font-size: 15px; color: var(--faint); }
+    .seg input:checked + span { background: rgba(242,240,234,.16); color: var(--ink); }
     .seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
-    .foot { margin: 18px 20px 0; font-size: 13px; color: var(--dim); letter-spacing: 0; }
-    @media (prefers-reduced-motion: reduce) { .sw, .sw::after { transition: none; } }`
+    .seg label.dim span { opacity: .38; }
+    .foot { margin: 18px 20px 0; font-size: 13px; color: var(--faint); }
+    @media (prefers-reduced-motion: reduce) { .sw, .sw::after { transition: none; } .state.live .mark { animation: none; } }`
   document.head.appendChild(style)
 }

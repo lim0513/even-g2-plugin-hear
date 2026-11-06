@@ -1,5 +1,5 @@
 // 手机页面的样子，不等 bridge 直接在浏览器里看（开发用，不进产物：vite 只打包 index.html）。
-//   /ui-test.html?view=first|live|plain|paused|settings|error|ai&lang=zh|ja|en
+//   /ui-test.html?view=first|live|plain|paused|settings|error|ai&lang=zh|ja|en|nl
 // 做法照 meeting-notes 的 ui-test.html。
 import { mountUi, setStatus, setNote, setCaptions, setAi } from './ui.ts'
 import { initialDefaults, type Settings } from './settings.ts'
@@ -24,10 +24,11 @@ if (view === 'first') { setStatus('setup'); setNote(t('note.noKey')) }
 else if (view === 'live') { setStatus('live', '中文'); setCaptions(talk, true) }
 else if (view === 'plain') { setStatus('live'); setCaptions(plain, false) }
 else if (view === 'paused') { setStatus('live', '中文'); setStatus('paused'); setCaptions(talk, true) }
-else if (view === 'empty') { setStatus('paused'); setNote(t('note.pressStart')) }
+else if (view === 'empty') { setStatus('quiet'); setNote('') }
 else if (view === 'settings') { setStatus('live', '中文'); setStatus('paused'); setCaptions(talk, true); document.getElementById('open')!.click() }
 else if (view === 'error') {
   setStatus('error', t('sx.connectFail', { e: 'timeout' })); setNote(t('note.captionsStopped', { d: t('sx.network') }), 'warn')
   setCaptions([...talk.slice(1, 3), { kind: 'ai', text: '会议改到下周二上午十点，地点是三楼的小会议室。' }], true)
+
 } else if (view === 'ai') { setStatus('live', '中文'); setCaptions(talk, true); setAi('会议改到下周二上午十点，地点是', 'AI 回答中') }
 if (q.get('scroll')) setTimeout(() => { document.getElementById('sheet')!.scrollTop = Number(q.get('scroll')) }, 50)

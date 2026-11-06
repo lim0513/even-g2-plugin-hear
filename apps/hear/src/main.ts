@@ -22,10 +22,10 @@ import { Captions } from './captions.ts'
 import { rms, toPcm } from './core/wav.ts'
 import { loadSettings, saveSettings, type Settings } from './settings.ts'
 import { parseHints } from './languages.ts'
-import { mountUi, setStatus, setNote, setDiag, diagShown, setCaptions, setAi, setModelList } from './ui.ts'
+import { mountUi, setStatus, setNote, setDiag, diagShown, setCaptions, setAi, setModelList, type SpeakMode } from './ui.ts'
 import { ask, listModels, modelChoices, pickModel, type AiRun } from './ai.ts'
 import { SonioxSession, stats as sonioxStats } from './soniox.ts'
-import { Speaker } from './speak.ts'
+import { Speaker, voiceFor } from './speak.ts'
 import { SCRIPT, runFake } from './demo-feed.ts'
 import { t, setLang, getLang, resolveLang } from './i18n.ts'
 
@@ -37,7 +37,7 @@ let session: SonioxSession | null = null
 let speaker: Speaker | null = null
 let speakerSig = ''
 /** 手机页面上的朗读开关（不保存，每次打开都是关的） */
-let speakOn = false
+let speakMode: SpeakMode = ''
 /** 放声音用的。只在用户点朗读开关的那一下建（iOS 要求），之后一直留着 */
 let audioCtx: AudioContext | null = null
 /**
@@ -57,6 +57,13 @@ let micRestarting = false
 /** 网络慢到正在丢音频（soniox.ts 的 onNet）。顶栏接一句提示，免得以为是没人说话 */
 let netSlow = false
 let lastVoiceAt = Date.now()
+/**
+ * 等声音期间（quiet）攒的最近几秒音频。有声音才连 Soniox，连上先把这几秒补过去，这样触发连接的那个字也在里面。
+ * 只在没有会话的时候攒；有会话时断线重连由 soniox.ts 自己的 backlog 管
+ */
+let preroll: Uint8Array[] = []
+let prerollBytes = 0
+const PREROLL_BYTES = 32000 * 3
 /** 上次发定稿指令之后又有人说过话（端点检测关着时用，见下面的定时器） */
 let spokeSinceFinalize = false
 /** 眼镜上的字幕文本最近一次变化的时刻（自动清屏从这儿算起） */
@@ -85,6 +92,9 @@ if (import.meta.env.DEV) {
   if (q.get('clear')) settings.clearSec = Number(q.get('clear')) || 0   // 自动清屏秒数（测试时调短）
   if (q.get('slow')) netSlow = true   // 看顶栏「网络慢」提示的样子
   if (q.get('tiers')) settings.tiers = q.get('tiers') === '1'   // 眼镜上「最新两行更亮」开／关，对比用
+  if (q.get('lite')) settings.lite = q.get('lite') === '1'   // 简洁模式；?rows=2 行数、?show=src 翻译时显示原话
+  if (q.get('rows')) settings.liteRows = Math.max(1, Math.min(6, Number(q.get('rows')) || 3))
+  if (q.get('show')) settings.liteShow = q.get('show') === 'src' ? 'src' : 'dst'
   if (import.meta.env.VITE_SONIOX_KEY && !settings.apiKey && !q.get('demo')) settings.apiKey = String(import.meta.env.VITE_SONIOX_KEY)
   // .env.local 里 VITE_CLAUDE_KEY=...：模拟器里点不到手机页，没法手填。只在开发期生效，打包时整段摇掉
   if (import.meta.env.VITE_CLAUDE_KEY && !settings.claudeKey) settings.claudeKey = String(import.meta.env.VITE_CLAUDE_KEY)
@@ -108,8 +118,8 @@ function container(block: Block, content: string, color: number, capture = 0) {
 }
 
 const translating = () => settings.translate && !!settings.target
-/** 眼镜上显示的目标语言名：中/日/英用语言名（字形验过），其余用大写代码（别的文字字库未验） */
-const SAFE_NAMES: Record<string, string> = { zh: '中文', ja: '日本語', en: 'English' }
+/** 眼镜上显示的目标语言名：中/日/英/荷用语言名（拉丁字母和汉字假名字形验过），其余用大写代码（别的文字字库未验） */
+const SAFE_NAMES: Record<string, string> = { zh: '中文', ja: '日本語', en: 'English', nl: 'Nederlands' }
 const targetLabel = () => SAFE_NAMES[settings.target] ?? settings.target.toUpperCase()
 
 
@@ -262,6 +272,19 @@ function screen(): Screen {
   const tiers = settings.tiers
   const older = paused ? DIM : tiers ? MID : BRIGHT
   const newest = paused ? DIM : BRIGHT
+  if (settings.lite) {
+    // 简洁模式（用户来信：整屏字幕挡视线）：只显示最后 liteRows 行，紧贴顶栏从上往下放，下面留空给视野。
+    // 翻译时原文／译文二选一。行数少到只占 top 容器时分不出「最新两行」，所以全部最亮，tiers 不起作用
+    const src = !translating() || settings.liteShow === 'src'
+    const rows = lastLines(src ? captions.screenSrc() : captions.screenDst(), settings.liteRows)
+    return {
+      header: head, tr,
+      top: join(rows.slice(0, ROWS.top)),
+      mid: join(rows.slice(ROWS.top, ROWS.top + ROWS.mid)),
+      now: join(rows.slice(ROWS.top + ROWS.mid)),
+      dim: { header: hdim, tr: DIM, top: newest, mid: newest, now: newest },
+    }
+  }
   if (translating() && settings.showSource) {
     // 原话 3 行在上（备查用，最暗一档；tiers 关时是原来的中等亮度），译文 6 行在下
     const dst = lastLines(captions.screenDst(), ROWS.mid + ROWS.now)
@@ -439,6 +462,7 @@ function openSession() {
     apiKey: settings.apiKey, target: translating() ? settings.target : '', hints: parseHints(settings.hints), context: {},
     strict: settings.hintsStrict,
     endpoint: settings.endpoint,
+    lossless: !settings.endpoint,
   }, {
     onResponse: (r, seg) => { feedCaptions(r, seg); speaker?.feed(r) },
     onNet: (slow) => {
@@ -470,17 +494,21 @@ function closeSession(): Promise<void> {
 // ── 朗读 ──
 /** 按现在的设置和状态开、关、重建朗读。在 syncStatus 里调：模式、设置一变都会经过那里 */
 function syncSpeaker() {
-  const want = !!settings.apiKey && translating() && speakOn && !!audioCtx && mode === 'live'
-  const sig = want ? [settings.apiKey, settings.target].join('|') : ''
+  // 念什么由手机页上的开关定：原话（不翻译也能用）或全部用目标语言念（只在翻译时有）
+  const src = speakMode === 'src'
+  const want = !!settings.apiKey && !!speakMode && (src || translating()) && !!audioCtx && mode === 'live'
+  const sig = want ? [settings.apiKey, speakMode, settings.target, settings.showTargetSpeech ? 'ts' : '', settings.speakSpeed, JSON.stringify(settings.voices)].join('|') : ''
   if (sig === speakerSig) return
   speaker?.stop()
   speaker = null
   speakerSig = sig
-  console.log(`[tts] 朗读 ${want ? '开' : '关'}（开关 ${speakOn ? '开' : '关'} · 翻译 ${translating() ? settings.target : '关'} · ${mode} · 声音 ${audioCtx?.state ?? '没建'}）`)
+  console.log(`[tts] 朗读 ${want ? '开' : '关'}（开关 ${speakMode || '关'} · 翻译 ${translating() ? settings.target : '关'} · ${mode} · 声音 ${audioCtx?.state ?? '没建'}）`)
   if (!want) return
-  speaker = new Speaker(settings.apiKey, settings.target, 'Adrian', audioCtx!, audioOut!, {
+  // 念原话时语言跟着识别结果走，这里给的只是识别没标出语言时的后备（hints 的第一个）
+  const lang = src ? (parseHints(settings.hints)[0] ?? 'en') : settings.target
+  speaker = new Speaker(settings.apiKey, lang, settings.voices[lang] ?? voiceFor(lang), audioCtx!, audioOut!, {
     onError: (e) => setNote(e === 'key' ? t('note.speakKey') : e === 'budget' ? t('note.speakBudget') : t('note.speakFail', { e }), 'warn'),
-  })
+  }, { what: speakMode || 'dst', targetSpeech: settings.showTargetSpeech, voices: settings.voices, speed: settings.speakSpeed })
   speaker.warm()
 }
 
@@ -498,12 +526,12 @@ function syncStatus() {
 
 // ── 模式 ──
 async function goLive() {
-  mode = 'live'
+  // 先只开麦（不要钱），进「等声音」：音量过线那一刻才连 Soniox。连接本身按时长计费，没人说话时连着就是白付
+  mode = 'quiet'
   started = true
   lastVoiceAt = Date.now()
   captions.clearScreen()   // 开始／恢复时清眼镜：上一段的字幕和现在没关系了。手机上的记录不清
   if (!micOpen) await openMic()
-  openSession()
   syncStatus()
   void render()
 }
@@ -549,8 +577,22 @@ bridge.onEvenHubEvent((event) => {
     if (rms(pcm) > 500) {
       lastVoiceAt = Date.now()
       spokeSinceFinalize = true
-      // 安静期断开后又有声音：立刻重连
-      if (mode === 'quiet') { mode = 'live'; openSession(); syncStatus(); void render() }
+      // 等声音期间来了声音：连上，先把攒着的几秒补过去（这一帧也在里面）
+      if (mode === 'quiet') {
+        mode = 'live'
+        openSession()
+        preroll.push(pcm)
+        for (const b of preroll) session?.sendAudio(b)
+        preroll = []; prerollBytes = 0
+        syncStatus(); void render()
+        return
+      }
+    }
+    if (mode === 'quiet') {
+      preroll.push(pcm)
+      prerollBytes += pcm.byteLength
+      while (prerollBytes > PREROLL_BYTES && preroll.length) prerollBytes -= preroll.shift()!.byteLength
+      return
     }
     session?.sendAudio(pcm)
     return
@@ -608,9 +650,9 @@ const handlers: Parameters<typeof mountUi>[1] = {
   },
   onPause: togglePause,
   // 朗读开关：在点击里把声音建好、恢复（iOS 只认用户操作里的这一步），然后按状态开关朗读
-  onSpeak: (on) => {
-    speakOn = on
-    if (on) {
+  onSpeak: (m) => {
+    speakMode = m
+    if (m) {
       if (!audioCtx) {
         const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
         audioCtx = new AC()
@@ -646,9 +688,9 @@ const handlers: Parameters<typeof mountUi>[1] = {
 mountUi(settings, handlers)
 await mount(bridge)
 void checkModel()
-// 启动时不自动开听：Soniox 按连接时长计费，由用户按「开始」（手机）或单击（眼镜）再连
+// 启动时有 Key 就自动开听。开的只是麦克风（不花钱），Soniox 要等到真有声音那一刻才连（goLive）
 mode = 'paused'
-if (settings.apiKey) { setStatus('paused'); setNote(t('note.pressStart')); void render() }
+if (settings.apiKey) void goLive()
 else { setStatus('setup'); setNote(t('note.noKey')); void render() }
 
 // 安静 N 分钟断开 Soniox（麦继续开着，靠音量判断什么时候重连）
@@ -656,6 +698,7 @@ setInterval(() => {
   const q = settings.quietMin
   if (mode === 'live' && q > 0 && session && Date.now() - lastVoiceAt > q * 60_000) {
     mode = 'quiet'
+    preroll = []; prerollBytes = 0
     void closeSession()
     syncStatus()
     void render()
@@ -676,7 +719,8 @@ setInterval(() => {
   // 字幕明显变慢，而 stt／net／drop／reset 全都正常 —— 慢在眼镜→手机这一段，声音是排着队晚到的。
   // 上游的队我们清不了，但退出重进、断开重连都能恢复。所以欠得多了就替用户做这一下：麦克风和 Soniox 连接一起重开。
   const micLag = micOpen && diag.micT0 ? now - diag.micT0 - diag.micBytes / 32 : 0
-  if (mode !== 'live' || micLag <= MIC_LAG_MS) micLagSince = 0
+  // 「准」不重开麦克风：重开会丢掉排着的声音（meeting-notes 也不重开）
+  if (mode !== 'live' || micLag <= MIC_LAG_MS || !settings.endpoint) micLagSince = 0
   else if (!micLagSince) micLagSince = now
   else if (now - micLagSince > MIC_LAG_HOLD_MS && now - micOpenedAt > MIC_MIN_OPEN_MS && !micRestarting) {
     micRestarting = true
@@ -719,11 +763,13 @@ setInterval(() => {
 // 所以停顿够长（FINALIZE_PAUSE_MS）就替它发一次定稿指令。停顿取长一点是有意的 —— 定稿前给模型的音频上下文越足，
 // 说话人区分越准，这正是关掉端点检测想换来的东西（和 meeting-notes 同一做法、同一个值）
 const FINALIZE_PAUSE_MS = 1200
-/** 开着朗读时停顿多久就定稿：要的是开口快，分人准不准其次（用户实测嫌朗读开口晚） */
-const FINALIZE_PAUSE_SPEAK_MS = 600
+// 开着朗读时也用这个值、也按设置里选的定稿方式走（用户定的）。试过的（tools/sts-latency.mjs，按分句朗读）：
+//   朗读时停顿 0.6 秒就定稿（0.3.0）：开口快，但一句话被停顿切得太碎
+//   朗读时一律改用「准」：每句最后一段照样是说完后约 1 秒开念，但长句要等整句定稿才开始念，开头反而晚 0.5–1.4 秒
+//   「快」：长句的前半句在对方说话时就开念；最后一段也是约 1 秒
 setInterval(() => {
   if (settings.endpoint || !session || mode !== 'live' || !spokeSinceFinalize) return
-  if (Date.now() - lastVoiceAt >= (speaker ? FINALIZE_PAUSE_SPEAK_MS : FINALIZE_PAUSE_MS)) {
+  if (Date.now() - lastVoiceAt >= FINALIZE_PAUSE_MS) {
     spokeSinceFinalize = false
     session.finalize()
   }

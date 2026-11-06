@@ -21,6 +21,8 @@ const opt = (name, def) => { const i = args.indexOf('--' + name); return i >= 0 
 const wavPath = args.find((a, i) => !a.startsWith('--') && (i === 0 || !args[i - 1].startsWith('--')))
 if (!wavPath) { console.log('用法: node tools/sts-latency.mjs <音频.wav> [--to zh] [--from ja] [--voice Adrian] [--mode stream|sentence] [--env 路径] [--out 文件夹]'); process.exit(2) }
 // --speed 0.7–1.3：合成的语速；--epdelay 500–3000：端点检测最多等多久算说完；--trim：去掉合成开头结尾的静音
+// --accurate：和 hear 的「准」一样，不开端点检测，声音停顿 1.2 秒后发定稿指令（<fin>）
+const ACCURATE = args.includes('--accurate')
 const SPEED = Number(opt('speed', '1')), EPDELAY = Number(opt('epdelay', '0')), TRIM = args.includes('--trim')
 const TO = opt('to', 'zh'), FROM = opt('from', 'ja'), VOICE = opt('voice', 'Adrian'), MODE = opt('mode', 'stream')
 const OUT = opt('out', path.join(path.dirname(wavPath), 'sts-out'))
@@ -66,7 +68,7 @@ tts.onmessage = (ev) => {
   const u = byStream.get(m.stream_id)
   if (m.error_code) { log('合成报错', m.stream_id, m.error_code, m.error_message); if (u) u.doneAt = now(); return }
   if (!u) return
-  if (m.audio) { if (!u.firstAudio) { u.firstAudio = now(); log(`#${u.n} 合成出第一个音`) } (u.audio[m.stream_id] ??= []).push(Buffer.from(m.audio, 'base64')) }
+  if (m.audio) { if (!u.firstAudio) { u.firstAudio = now(); log(`#${u.n} 合成出第一个音`) } if (!(m.stream_id in u.audio)) u.lastStart = now(); (u.audio[m.stream_id] ??= []).push(Buffer.from(m.audio, 'base64')) }
   if (m.terminated && --u.open <= 0) u.doneAt = now()
 }
 function openStream(u, id = 'u' + u.n) {
@@ -108,7 +110,7 @@ stt.onmessage = (ev) => {
   if (m.error_code) { log('识别报错', m.error_code, m.error_message); return }
   for (const t of m.tokens || []) {
     if (!t.is_final) continue
-    if (t.text === '<end>') {
+    if (t.text === '<end>' || t.text === '<fin>') {
       const u = current()
       u.endAt = now()
       log(`#${u.n} 这句结束  原话「${u.src.trim()}」  译文「${u.dst.trim()}」`)
@@ -136,14 +138,22 @@ await ttsReady
 await sttReady
 stt.send(JSON.stringify({
   model: 'stt-rt-v5', audio_format: 'pcm_s16le', sample_rate: 16000, num_channels: 1,
-  language_hints: [FROM], enable_endpoint_detection: true, ...(EPDELAY ? { max_endpoint_delay_ms: EPDELAY } : {}),
+  language_hints: [FROM], enable_endpoint_detection: !ACCURATE, ...(EPDELAY ? { max_endpoint_delay_ms: EPDELAY } : {}),
   translation: { type: 'one_way', target_language: TO },
 }))
-console.log(`音频 ${(audioMs / 1000).toFixed(1)} 秒，${FROM} → ${TO}，声音 ${VOICE}，模式 ${MODE}，语速 ${SPEED}，端点等待 ${EPDELAY || '默认'}${TRIM ? '，去静音' : ''}`)
+console.log(`音频 ${(audioMs / 1000).toFixed(1)} 秒，${FROM} → ${TO}，声音 ${VOICE}，模式 ${MODE}${ACCURATE ? '，定稿：准（停顿 1.2 秒）' : '，定稿：快（端点检测）'}，语速 ${SPEED}，端点等待 ${EPDELAY || '默认'}${TRIM ? '，去静音' : ''}`)
 t0 = now()
 const CHUNK = 3200   // 100 ms
+let lastVoice = 0, spoke = false
 for (let i = 0; i < pcm.length; i += CHUNK) {
-  stt.send(pcm.subarray(i, i + CHUNK))
+  const chunk = pcm.subarray(i, i + CHUNK)
+  stt.send(chunk)
+  if (ACCURATE) {
+    let peak = 0
+    for (let j = 0; j + 1 < chunk.length; j += 2) peak = Math.max(peak, Math.abs(chunk.readInt16LE(j)))
+    if (peak > 1500) { lastVoice = i / 32; spoke = true }
+    else if (spoke && i / 32 - lastVoice >= 1200) { spoke = false; stt.send(JSON.stringify({ type: 'finalize' })) }
+  }
   const ahead = (i + CHUNK) / 32 - (now() - t0)
   if (ahead > 0) await new Promise((r) => setTimeout(r, ahead))
 }
@@ -185,6 +195,7 @@ for (const u of utts.filter((x) => x.src.trim() || x.dst.trim())) {
     '说完→译文开始': u.firstDst ? sec(u.firstDst - spoken) : '-',
     '说完→这句结束': u.endAt ? sec(u.endAt - spoken) : '-',
     '说完→第一个音': u.firstAudio ? sec(u.firstAudio - spoken) : '-',
+    '说完→最后一段出声': u.lastStart ? sec(u.lastStart - spoken) : '-',
     '合成的音长': sec(lenMs),
     '说完→真正开始念(排队后)': u.firstAudio ? sec(start - spoken) : '-',
   })

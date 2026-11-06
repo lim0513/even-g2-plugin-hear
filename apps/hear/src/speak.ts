@@ -17,7 +17,7 @@
 //   整句送      对方说完 → 第一个音  1.0–1.1 秒
 //   按分句送    对方说完 → 第一个音  -1.3 ～ +1.1 秒（多数句子在说完之前就开始念了）
 // 只往一个 stream 里边出边送（text_end 留到句末）没用：合成那边等 text_end 才出声，并不更早。
-// 语速：接口给 1.3（允许的最快），播放时再 ×1.15，合起来约 1.5 倍，念一句的时长约是原来的三分之二。
+// 语速：接口给 1.3（允许的最快）。播放时再加速试过（×1.15，0.3.0），声音会变尖，用户决定不要。
 //
 // 不读什么：对方说的本来就是目标语言 —— 那种话 Soniox 不出译文（只有原话），这里只读译文，所以自然不读。
 // 另外按 source_language 再挡一道。
@@ -32,23 +32,31 @@
 // 声音按顺序排在后面放；但**排着没放的声音超过 MAX_BEHIND 秒**，等着的段落就只留最新的一段，其余丢掉（字幕上都有）。
 // 宁可漏读，不能越读越落后。
 import type { SonioxResponse } from './captions.ts'
+import { defaultVoice } from './voices.ts'
 
 const TTS_WS = 'wss://tts-rt.soniox.com/tts-websocket'
 const RATE = 24000
 const KEEPALIVE_MS = 20_000
-/** 合成的语速（接口允许 0.7–1.3） */
+/** 合成的语速（接口允许 0.7–1.3），设置里没给时用的 */
 const SPEED = 1.3
-/**
- * 播放时再加速这么多倍。接口最快 1.3，用户实测仍嫌慢；播放加速会让声音变尖一点（不保持音高），
- * 1.15 倍以内听着还自然
- */
-const PLAY_RATE = 1.15
 /** 排着没放的声音超过这么多秒，就开始丢旧的段落 */
 const MAX_BEHIND = 4
 /** 译文这样结尾就算一个分句，可以先送去念。太短的（「是的，」）不单独送，接着攒 */
 const CLAUSE_END = /[，。？！、；,.?!;]$/
 const CLAUSE_MIN = 4
 const keyInProtocols = (key: string): boolean => /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(key)
+
+/**
+ * 念哪种语言用哪个声音。Soniox 的声音都能说 60 多种语言，但母语声音念自己的语言更自然
+ * （声音列表：GET https://api.soniox.com/v1/tts-models，tts-rt-v2 有 200 个）。
+ *   zh  Meilin   女声，语速快、利落（用户选的）
+ *   ja  Nanami   女声，清晰度最高、播报风格（用户选的）
+ *   其他 Adrian   男声，英语口音，吐字清楚
+ */
+export const voiceFor = defaultVoice
+
+export type SpeakWhat = 'dst' | 'src'
+export type SpeakerOptions = { what?: SpeakWhat; targetSpeech?: boolean; voices?: Record<string, string>; speed?: number }
 
 export type SpeakerEvents = {
   /** 出错（Key 不对、余额不足、连不上……），给用户看一句 */
@@ -73,10 +81,12 @@ export class Speaker {
     console.warn('[tts] 声音被停了：' + this.ctx.state + '，排着的全部丢掉')
     this.reset()
   }
-  /** 这一段到目前为止定稿的译文（还没到分句标点） */
+  /** 这一段到目前为止定稿的文字（还没到分句标点） */
   private buf = ''
+  /** 念原话时：buf 里这段话是什么语言（识别给的）。换了语言就先把攒着的送出去，一段只用一种声音 */
+  private bufLang = ''
   /** 等着合成的段落，先进先出 */
-  private queue: string[] = []
+  private queue: { text: string; lang: string }[] = []
   /** 正在合成的 stream（同一时间只合成一段，保证念的顺序） */
   private streamId = ''
   private seq = 0
@@ -91,8 +101,24 @@ export class Speaker {
   private lang: string
   private voice: string
   private ev: SpeakerEvents
+  /**
+   * 念什么：dst＝全部用目标语言念（译文；对方直接说目标语言的话就念原话 —— 用户要的是「我听到的全是我的语言」），
+   * src＝念原话（按各自识别出的语言配声音）
+   */
+  private what: SpeakWhat
 
-  constructor(apiKey: string, lang: string, voice: string, ctx: AudioContext, out: AudioNode, ev: SpeakerEvents) {
+  /** @param what 念什么。lang：念译文时是目标语言；念原话时只是识别没给出语言时的后备 */
+  /** 译文模式下，对方直接说目标语言的话念不念。跟设置里「别人直接说目标语言时也显示」同一个开关：显示就念，不显示就不念 */
+  private targetSpeech: boolean
+  /** 每种语言用哪个音色（设置里选的）；没选的用 defaultVoice */
+  private voices: Record<string, string>
+  private speed: number
+
+  constructor(apiKey: string, lang: string, voice: string, ctx: AudioContext, out: AudioNode, ev: SpeakerEvents, opts: SpeakerOptions = {}) {
+    this.what = opts.what ?? 'dst'
+    this.targetSpeech = opts.targetSpeech ?? true
+    this.voices = opts.voices ?? {}
+    this.speed = Math.max(0.7, Math.min(1.3, opts.speed ?? SPEED))
     this.ctx = ctx
     this.out = out
     ctx.addEventListener('statechange', this.onState)
@@ -108,8 +134,15 @@ export class Speaker {
     for (const t of res.tokens) {
       if (!t.is_final) continue
       if (t.text === '<end>' || t.text === '<fin>') { this.flush(); continue }
-      if (t.translation_status !== 'translation') continue
-      if (t.source_language && t.source_language === this.lang) continue
+      const isTr = t.translation_status === 'translation'
+      if (isTr) {
+        if (this.what === 'src') continue
+        if (t.source_language && t.source_language === this.lang) continue
+      } else if (this.what === 'dst' && (t.language !== this.lang || !this.targetSpeech)) continue   // 译文模式下的原话：只念本来就是目标语言的，而且要设置允许
+      // 这一段什么语言：译文一律是目标语言；原话按识别给的。换了语言先把攒着的送出去，一段只用一种声音
+      const lang = isTr ? this.lang : (t.language ?? '')
+      if (this.buf.trim() && lang !== this.bufLang) this.flush()
+      this.bufLang = lang
       this.buf += t.text
       const s = this.buf.trim()
       if (CLAUSE_END.test(s) && s.length >= CLAUSE_MIN) this.flush()
@@ -122,7 +155,7 @@ export class Speaker {
     this.buf = ''
     if (!text) return
     this.heardAt = performance.now()
-    this.queue.push(text)
+    this.queue.push({ text, lang: this.bufLang || this.lang })
     this.pump()
   }
 
@@ -199,14 +232,13 @@ export class Speaker {
     }
     const src = ctx.createBufferSource()
     src.buffer = buf
-    src.playbackRate.value = PLAY_RATE
     src.connect(this.out)
     this.sources.add(src)
     src.onended = () => this.sources.delete(src)
     const at = Math.max(ctx.currentTime + 0.02, this.nextAt)
     if (this.nextAt < ctx.currentTime + 0.02) this.stats.lastMs = Math.round(performance.now() - this.heardAt)   // 这句的第一块
     src.start(at)
-    this.nextAt = at + buf.duration / PLAY_RATE
+    this.nextAt = at + buf.duration
   }
 
   /** 这一段合成完了：不等它放完，接着合成下一段（声音按顺序排在后面） */
@@ -215,13 +247,13 @@ export class Speaker {
     this.pump()
   }
 
-  private async say(text: string): Promise<void> {
+  private async say({ text, lang }: { text: string; lang: string }): Promise<void> {
     const id = 's' + ++this.seq
     this.streamId = id
     try {
       const ws = await this.connect()
       if (this.stopped || this.streamId !== id) return
-      ws.send(JSON.stringify({ stream_id: id, model: 'tts-rt-v2', language: this.lang, voice: this.voice, audio_format: 'pcm_s16le', sample_rate: RATE, speed: SPEED }))
+      ws.send(JSON.stringify({ stream_id: id, model: 'tts-rt-v2', language: lang, voice: this.voices[lang] ?? (lang === this.lang ? this.voice : voiceFor(lang)), audio_format: 'pcm_s16le', sample_rate: RATE, speed: this.speed }))
       ws.send(JSON.stringify({ stream_id: id, text, text_end: true }))
       this.gotAudio = false
       console.log(`[tts] ${id} 送去合成「${text}」 排着 ${this.behind().toFixed(1)}s`)
