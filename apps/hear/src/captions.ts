@@ -10,27 +10,9 @@
 //
 // 未定稿的 token 每次响应整组重发，显示时接在定稿文本后面。
 
-export type SonioxToken = {
-  text: string
-  is_final: boolean
-  start_ms?: number
-  end_ms?: number
-  confidence?: number
-  speaker?: string
-  translation_status?: 'none' | 'original' | 'translation'
-  language?: string
-  source_language?: string
-}
-
-export type SonioxResponse = {
-  tokens: SonioxToken[]
-  final_audio_proc_ms?: number
-  total_audio_proc_ms?: number
-  finished?: boolean
-  error_code?: number
-  error_type?: string
-  error_message?: string
-}
+// token / 响应的形状在 even-kit/soniox（和 meeting-notes 同一份）
+export type { SonioxToken, SonioxResponse } from 'even-kit/soniox'
+import type { SonioxResponse } from 'even-kit/soniox'
 
 /** 眼镜那份只留这么多字：眼镜上只看得到最后九行，多了没用 */
 const MAX = 4000

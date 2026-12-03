@@ -4,7 +4,8 @@
   "version": "0.0.0",
   "description": "Hear: live captions and translation on Even Realities G2 smart glasses",
   "workspaces": [
-    "apps/*"
+    "apps/*",
+    "packages/*"
   ],
   "scripts": {
     "new": "node scripts/eh.mjs new",
@@ -14,7 +15,7 @@
     "test": "npm test -w hear"
   },
   "devDependencies": {
-    "@evenrealities/evenhub-cli": "^0.1.14",
+    "@evenrealities/evenhub-cli": "^0.2.0",
     "@evenrealities/evenhub-simulator": "^0.9.5"
   },
   "license": "MIT"

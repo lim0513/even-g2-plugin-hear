@@ -1,13 +1,19 @@
 // 用户设置：模型 + 持久化（只存 SDK 存储，见 kv.ts）。
 import type { EvenAppBridge } from '@evenrealities/even_hub_sdk'
-import { kvGet, kvSet } from './kv.ts'
-import { LANG_CODES } from './languages.ts'
-import { DEFAULT_AI_MODEL, type AiModel, type AiModelInfo } from './ai.ts'
+import { kvGet, kvSet } from 'even-kit/kv'
+import { LANG_CODES } from 'even-kit/languages'
+import type { SonioxRegion } from 'even-kit/soniox'
+import { DEFAULT_MODEL, type AiProvider, type AiModel, type AiModelInfo } from './ai.ts'
 
 export type Settings = {
   /** 界面语言：'auto'＝跟手机，或 zh / ja / en */
   lang: string
   apiKey: string
+  /**
+   * apiKey 属于哪个 Soniox 区域（'' 美国、jp、eu、in）。保存 Key 时探好记下（main.ts 的 onSave），连接时直接用。
+   * 没有＝还没探过（0.5.4 以前存的设置，启动时补探一次）。只由 main.ts 写：手机页手里那份设置不带它
+   */
+  region?: SonioxRegion
   /** 翻译目标语言（Soniox 语言码）；空串＝不翻译 */
   target: string
   /** 翻译开关（眼镜长按切换；target 留着，下次开还是它） */
@@ -24,6 +30,8 @@ export type Settings = {
    * 说话人区分更准、不容易把一句话从中间断开，代价是每句话的结尾晚一秒多（默认。实际用下来快慢差得不多，准更要紧）
    */
   endpoint: boolean
+  /** 「准」下停顿多少秒后发定稿指令（0.5–3.0）。原来是写死的 1.2（FINALIZE_PAUSE_MS） */
+  pauseSec: number
   /** 「默认改成准」那一次已经处理过的记号，见 loadSettings */
   epV?: number
   /** language_hints，逗号分隔 */
@@ -34,6 +42,10 @@ export type Settings = {
    * 说得清楚的中文照样写成中文，所以它大概只在模型拿不准的时候起作用。真实场合的效果没验过
    */
   hintsStrict: boolean
+  /** Soniox context.terms：人名、公司名、产品名等生僻词，逗号分隔。让识别按这个写法出字 */
+  terms: string
+  /** Soniox context.translation_terms：固定译法，每行「原文=译文」。只在翻译时起作用 */
+  translationTerms: string
   /**
    * 眼镜上最新的两行最亮、前面的暗一档（layout.ts 的 mid / now）。关＝和 0.1.x 一样：字从上往下填、全部最亮。
    * 做成开关是因为暗一档的字在强光下够不够清楚因人而异，真机上没来得及验
@@ -60,11 +72,15 @@ export type Settings = {
    * 「没有新字」指字幕文本没变化 —— 期间只要出了新字（包括还没定稿的）就重新计时
    */
   clearSec: number
-  /** Claude 的 API Key（AI 解答，试验）。空＝不启用，眼镜单击不做任何事 */
+  // ── AI 解答（试验，ai.ts）：两家各自一把 Key、一个模型，用哪家看 aiProvider。所选那家没填 Key＝不启用，眼镜单击不做任何事、拍照按钮不显示 ──
+  aiProvider: AiProvider
   claudeKey: string
   claudeModel: AiModel
-  /** 上次用这把 Claude Key 查到的模型列表：下次打开设置先显示它，查到新的再换 */
+  openaiKey: string
+  openaiModel: AiModel
+  /** 上次用各家的 Key 查到的模型列表：下次打开设置先显示它，查到新的再换 */
   claudeModels?: AiModelInfo[]
+  openaiModels?: AiModelInfo[]
 }
 
 export const DEFAULTS: Settings = {
@@ -75,9 +91,12 @@ export const DEFAULTS: Settings = {
   showSource: true,
   showTargetSpeech: true,
   endpoint: false,
+  pauseSec: 1.2,
   epV: 2,
   hints: 'ja, zh',
   hintsStrict: false,
+  terms: '',
+  translationTerms: '',
   tiers: true,
   lite: false,
   liteRows: 3,
@@ -87,8 +106,19 @@ export const DEFAULTS: Settings = {
   mic: 'glasses',
   quietMin: 1,
   clearSec: 15,
+  aiProvider: 'anthropic',
   claudeKey: '',
-  claudeModel: DEFAULT_AI_MODEL,
+  claudeModel: DEFAULT_MODEL.anthropic,
+  openaiKey: '',
+  openaiModel: DEFAULT_MODEL.openai,
+}
+
+/** 所选那家的 Key 和模型；没填 Key 返回 null（AI 解答不启用） */
+export function aiConfig(s: Settings): { provider: AiProvider; apiKey: string; model: string } | null {
+  const p = s.aiProvider
+  const apiKey = p === 'anthropic' ? s.claudeKey : s.openaiKey
+  const model = p === 'anthropic' ? s.claudeModel : s.openaiModel
+  return apiKey ? { provider: p, apiKey, model: model || DEFAULT_MODEL[p] } : null
 }
 
 const KEY = 'hear.settings.v1'

@@ -3,7 +3,7 @@
 // 写死在这儿而不是运行时去拉：省一次请求、不用改 whitelist，而且标签要自己配（接口没有）。
 // 每个音色其实 60 多种语言都能说，只是母语音色念自己的语言最自然；没列母语音色的语言（荷兰语……）用「通用」那几个。
 import { getLang } from './i18n.ts'
-import { langName } from './languages.ts'
+import { langName } from 'even-kit/languages'
 
 export type Voice = { id: string; lang: string; gender: 'f' | 'm'; region?: string }
 

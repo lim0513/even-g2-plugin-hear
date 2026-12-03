@@ -17,6 +17,22 @@
 //
 // 开翻译：top = 原文（最暗）、mid + now = 译文。
 // 不翻译：原文 9 行，top + mid + now 连着放。
+//
+// ── AI 回答显示着的时候换一套布局（整页重建一次，收起时再重建回来）──
+//
+//   header  第一行照旧：状态、电量（弹框期间也看得到）
+//   tr      第一行右端：平时是翻译状态，自动收起前最后几秒换成倒计时「5 秒后关闭」。
+//           倒计时不能写进 ai —— 更新 ai 会把滚动打回顶部；也别在框里给它让一条：滚动指示是固件画在 ai 右边缘的，
+//           ai 一收窄它就缩进框里、悬在半空（试过，难看）
+//   frame   圆角框（从第二行开始），只画线（内容一个全角空格）
+//   ai      框里面正好 AI_ROWS 行高，放回答，**它收手势**：回答超过一屏由固件原生滚（右边出滚动指示）。
+//           框和字必须分成两个容器 —— 一个容器带 padding 的话，滚起来字会压到边框线上、上下各露半行（模拟器实测）
+//   mid     框下面 2 行，较早的字幕（暗一档）
+//   now     最下面 2 行，最新的字幕
+// 开翻译加显示原文时，弹框期间只出译文（原文和译文对不齐，剩一两行原文只是碎片）。
+// 只更新 mid／now 不影响 ai 的滚动位置（实测），但更新 ai 自己会让它回到顶部 —— 所以写完之后才能滑。
+
+import { wrapPx, lastLinesPx, SCREEN_W } from 'even-kit/wrap'
 
 export const C = {
   header: { id: 1, name: 'header' },
@@ -25,12 +41,19 @@ export const C = {
   now: { id: 6, name: 'now' },
   tr: { id: 4, name: 'tr' },
   capture: { id: 5, name: 'capture' },
+  frame: { id: 7, name: 'frame' },
+  ai: { id: 8, name: 'ai' },
 } as const
 
 export type Block = keyof typeof C
-/** 有内容、需要更新的块。capture 不更新 */
-export type ContentBlock = Exclude<Block, 'capture'>
-export const BLOCKS: ContentBlock[] = ['header', 'top', 'mid', 'now', 'tr']
+/** 有内容、需要更新的块。capture 和 frame 不更新 */
+export type ContentBlock = Exclude<Block, 'capture' | 'frame'>
+export type Layout = 'main' | 'ai'
+/** 每套布局里要更新的块 */
+export const BLOCKS: Record<Layout, ContentBlock[]> = {
+  main: ['header', 'top', 'mid', 'now', 'tr'],
+  ai: ['header', 'tr', 'ai', 'mid', 'now'],
+}
 
 /** textColor 0–4 */
 export const DIM = 1
@@ -40,7 +63,9 @@ export const BRIGHT = 4
 const INNER = 28
 export const ROWS = { top: 3, mid: 4, now: 2 } as const
 
-export const BOX: Record<Block, { x: number; y: number; w: number; h: number }> = {
+type Box = { x: number; y: number; w: number; h: number }
+
+const MAIN: Partial<Record<Block, Box>> = {
   header: { x: 0, y: 0, w: 400, h: 30 },
   tr: { x: 406, y: 0, w: 170, h: 30 },
   top: { x: 0, y: 32, w: 576, h: INNER * ROWS.top },
@@ -49,35 +74,34 @@ export const BOX: Record<Block, { x: number; y: number; w: number; h: number }> 
   capture: { x: 0, y: 288 - INNER, w: 576, h: INNER },
 }
 
-export type Screen = Record<ContentBlock, string> & { dim: Record<ContentBlock, number> }
+/** 回答框一屏几行。回答的提示词要求最多 5 行短句，多数一屏放得下；再高的话框下的字幕就太少了 */
+export const AI_ROWS = 4
+/** 框下面的字幕行数（较早的 + 最新的） */
+export const AI_CAP = { mid: 2, now: 2 } as const
+/** 框线到字之间的空隙 */
+const GAP = 6
+const FRAME_H = INNER * AI_ROWS + GAP * 2 + 2
 
-/** 一行能放多少列（半角＝1、全角＝2）。估算值，见 meeting-notes/layout.ts */
-export const COLS = 55
+/** 框的上沿：顶栏下面 */
+const FRAME_Y = 32
 
-const colsOf = (ch: string) => {
-  const c = ch.codePointAt(0) ?? 0
-  return c >= 0x1100 && (c <= 0x115f || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3)
-    || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60)
-    || (c >= 0xffe0 && c <= 0xffe6)) ? 2 : 1
+const POPUP: Partial<Record<Block, Box>> = {
+  header: MAIN.header,
+  tr: MAIN.tr,
+  frame: { x: 4, y: FRAME_Y, w: 568, h: FRAME_H },
+  ai: { x: 12, y: FRAME_Y + GAP + 1, w: 552, h: INNER * AI_ROWS },
+  mid: { x: 0, y: 288 - INNER * (AI_CAP.mid + AI_CAP.now), w: 576, h: INNER * AI_CAP.mid },
+  now: { x: 0, y: 288 - INNER * AI_CAP.now, w: 576, h: INNER * AI_CAP.now },
 }
 
-export function wrap(text: string, cols = COLS): string[] {
-  const out: string[] = []
-  for (const para of text.split('\n')) {
-    let line = ''
-    let w = 0
-    for (const ch of para) {
-      const cw = colsOf(ch)
-      if (w + cw > cols) { out.push(line); line = ''; w = 0 }
-      line += ch
-      w += cw
-    }
-    out.push(line)
-  }
-  return out
-}
+export const BOX: Record<Layout, Partial<Record<Block, Box>>> = { main: MAIN, ai: POPUP }
 
-/** 折行后只保留最后 rows 行 */
-export function lastLines(text: string, rows: number, cols = COLS): string[] {
-  return wrap(text, cols).slice(-rows)
-}
+export type Screen = { layout: Layout } & Partial<Record<ContentBlock, string>> & { dim: Partial<Record<ContentBlock, number>> }
+
+/**
+ * 折行：按像素量（even-kit/wrap，字宽来自官方 pretext）。原先按「一行 55 列」估、少放一个字留余量，右边总空着一条。
+ * 字幕是全宽容器，按屏宽折；回答框按框宽
+ */
+export const lastLines = (text: string, rows: number): string[] => lastLinesPx(text, rows, SCREEN_W)
+/** 回答在框里一共折成几行（只用来估自动收起的时间；框里的字是固件自己折的） */
+export const aiLineCount = (text: string): number => wrapPx(text, POPUP.ai!.w).length

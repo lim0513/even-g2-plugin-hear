@@ -32,9 +32,9 @@
 // 声音按顺序排在后面放；但**排着没放的声音超过 MAX_BEHIND 秒**，等着的段落就只留最新的一段，其余丢掉（字幕上都有）。
 // 宁可漏读，不能越读越落后。
 import type { SonioxResponse } from './captions.ts'
+import { sonioxTtsUrl, type SonioxRegion } from 'even-kit/soniox'
 import { defaultVoice } from './voices.ts'
 
-const TTS_WS = 'wss://tts-rt.soniox.com/tts-websocket'
 const RATE = 24000
 const KEEPALIVE_MS = 20_000
 /** 合成的语速（接口允许 0.7–1.3），设置里没给时用的 */
@@ -56,7 +56,7 @@ const keyInProtocols = (key: string): boolean => /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/
 export const voiceFor = defaultVoice
 
 export type SpeakWhat = 'dst' | 'src'
-export type SpeakerOptions = { what?: SpeakWhat; targetSpeech?: boolean; voices?: Record<string, string>; speed?: number }
+export type SpeakerOptions = { what?: SpeakWhat; targetSpeech?: boolean; voices?: Record<string, string>; speed?: number; region?: SonioxRegion }
 
 export type SpeakerEvents = {
   /** 出错（Key 不对、余额不足、连不上……），给用户看一句 */
@@ -92,6 +92,8 @@ export class Speaker {
   private seq = 0
   private nextAt = 0
   private stopped = false
+  /** 收尾中：不再收新字，把已经听到的念完就自己 stop()（暂停时用，不然声音会在半句上断掉） */
+  private draining = false
   /** 诊断：念了几段、因为跟不上丢了几段、最近一段从定稿到出声多少毫秒 */
   readonly stats = { spoken: 0, dropped: 0, lastMs: 0 }
   private heardAt = 0
@@ -113,12 +115,15 @@ export class Speaker {
   /** 每种语言用哪个音色（设置里选的）；没选的用 defaultVoice */
   private voices: Record<string, string>
   private speed: number
+  /** Key 所在的 Soniox 区域（设置里存好的），连那个区域的合成地址 */
+  private region: SonioxRegion
 
   constructor(apiKey: string, lang: string, voice: string, ctx: AudioContext, out: AudioNode, ev: SpeakerEvents, opts: SpeakerOptions = {}) {
     this.what = opts.what ?? 'dst'
     this.targetSpeech = opts.targetSpeech ?? true
     this.voices = opts.voices ?? {}
     this.speed = Math.max(0.7, Math.min(1.3, opts.speed ?? SPEED))
+    this.region = opts.region ?? ''
     this.ctx = ctx
     this.out = out
     ctx.addEventListener('statechange', this.onState)
@@ -130,7 +135,7 @@ export class Speaker {
 
   /** 识别结果进来：攒定稿的译文，一句话结束就送去念 */
   feed(res: SonioxResponse): void {
-    if (this.stopped) return
+    if (this.stopped || this.draining) return
     for (const t of res.tokens) {
       if (!t.is_final) continue
       if (t.text === '<end>' || t.text === '<fin>') { this.flush(); continue }
@@ -177,8 +182,9 @@ export class Speaker {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) return Promise.resolve(this.ws)
     if (this.opening) return this.opening
     this.opening = new Promise<WebSocket>((resolve, reject) => {
+      const url = sonioxTtsUrl(this.region)   // 和识别一样，连 Key 所在区域的域名
       let ws: WebSocket
-      try { ws = keyInProtocols(this.apiKey) ? new WebSocket(TTS_WS, ['soniox-api-key', this.apiKey]) : new WebSocket(TTS_WS) } catch (e) { reject(e); return }
+      try { ws = keyInProtocols(this.apiKey) ? new WebSocket(url, ['soniox-api-key', this.apiKey]) : new WebSocket(url) } catch (e) { reject(e); return }
       const timer = setTimeout(() => { try { ws.close() } catch { /* */ } reject(new Error('timeout')) }, 8000)
       ws.onopen = () => {
         clearTimeout(timer)
@@ -245,6 +251,25 @@ export class Speaker {
   private done(): void {
     this.streamId = ''
     this.pump()
+    this.finishIfIdle()
+  }
+
+  /**
+   * 暂停时调：不再收新字，攒着的半句先送去念，排着的全部放完再关连接。用户实测：暂停直接 stop() 会把正在念的
+   * 那句掐断，听着像卡住了 —— 已经听到的话应该念完
+   */
+  drain(): void {
+    if (this.stopped || this.draining) return
+    this.draining = true
+    this.flush()
+    this.finishIfIdle()
+  }
+
+  /** 收尾中且没在合成、没排队：等最后一块声音放完再 stop() */
+  private finishIfIdle(): void {
+    if (!this.draining || this.streamId || this.queue.length) return
+    const wait = Math.max(0, this.nextAt - this.ctx.currentTime) * 1000 + 300
+    setTimeout(() => this.stop(), wait)
   }
 
   private async say({ text, lang }: { text: string; lang: string }): Promise<void> {
@@ -253,7 +278,7 @@ export class Speaker {
     try {
       const ws = await this.connect()
       if (this.stopped || this.streamId !== id) return
-      ws.send(JSON.stringify({ stream_id: id, model: 'tts-rt-v2', language: lang, voice: this.voices[lang] ?? (lang === this.lang ? this.voice : voiceFor(lang)), audio_format: 'pcm_s16le', sample_rate: RATE, speed: this.speed }))
+      ws.send(JSON.stringify({ stream_id: id, model: 'tts-rt-v2', client_reference_id: 'hear/tts', language: lang, voice: this.voices[lang] ?? (lang === this.lang ? this.voice : voiceFor(lang)), audio_format: 'pcm_s16le', sample_rate: RATE, speed: this.speed }))
       ws.send(JSON.stringify({ stream_id: id, text, text_end: true }))
       this.gotAudio = false
       console.log(`[tts] ${id} 送去合成「${text}」 排着 ${this.behind().toFixed(1)}s`)
@@ -263,6 +288,7 @@ export class Speaker {
       if (this.streamId === id) this.streamId = ''
       this.queue = []
       this.ev.onError('connect')
+      this.finishIfIdle()
     }
   }
 

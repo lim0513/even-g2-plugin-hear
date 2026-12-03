@@ -1,4 +1,4 @@
-// Soniox 支持的语言（/docs/translation/supported-languages，2026-10 抓的，60 种）。
+// Soniox 支持的语言（/docs/translation/supported-languages，2026-10 抓的，60 种）。原来 hear 和 meeting-notes 各一份一模一样
 // 转写和翻译目标用同一张表；语言识别是自动的，这张表只用来做下拉和校验代码。
 export const LANGUAGES: { code: string; name: string }[] = [
   { code: 'zh', name: '中文' }, { code: 'ja', name: '日本語' }, { code: 'en', name: 'English' }, { code: 'ko', name: '한국어' },

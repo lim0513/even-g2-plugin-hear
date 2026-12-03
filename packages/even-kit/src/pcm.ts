@@ -1,4 +1,4 @@
-// PCM 工具。纯逻辑，可单测。眼镜/手机麦都是 16 kHz、s16le、单声道。
+// PCM 工具。纯逻辑，可单测。眼镜/手机麦都是 16 kHz、s16le、单声道。原来 hear 和 meeting-notes 各有一份一模一样的 core/wav.ts
 export const SAMPLE_RATE = 16000
 export const BYTES_PER_SEC = SAMPLE_RATE * 2   // 32 KB/s ≈ 115 MB/小时
 

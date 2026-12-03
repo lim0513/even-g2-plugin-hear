@@ -116,3 +116,36 @@ export function runFake(
   void loop()
   return () => { stopped = true }
 }
+
+/**
+ * 假的 AI 回答（只在开发期 ?fakeai=1 用）：按流式的节奏一点点吐出一段比回答框长的话，
+ * 用来看弹框、出字、写完后滑动（真 Key 不在手边或不想花钱时）。
+ * 文案是个不带调用的数组字面量：顶层写成 [...].join() 的话打包器不敢摇掉（算副作用），实测漏进过产物
+ */
+const FAKE_LINES = [
+  '对方在问：三月底交货是否包括验收。',
+  '答案：不包括。验收预计在四月第一周。',
+  '可以回：',
+  '・明白了，那验收的日程请再发我一份',
+  '・部长批准之后请告诉我一声',
+  '补充：正式决定在下周的会议上。',
+  '预算按上次的方案推进，对方还要再研究。',
+]
+
+export function fakeAsk(onText: (full: string) => void): { abort: () => void; done: Promise<{ text: string; firstMs: number; totalMs: number; model: string; aborted?: boolean }> } {
+  let stopped = false
+  const t0 = Date.now()
+  const done = (async () => {
+    await new Promise((r) => setTimeout(r, 1200))   // 思考
+    let out = ''
+    for (const ch of FAKE_LINES.join('\n')) {
+      if (stopped) break
+      out += ch
+      if (out.length % 6 === 0) onText(out)
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    onText(out)
+    return { text: out, firstMs: 1200, totalMs: Date.now() - t0, model: 'fake', aborted: stopped }
+  })()
+  return { abort: () => { stopped = true }, done }
+}
