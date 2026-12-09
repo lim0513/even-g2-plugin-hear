@@ -15,7 +15,7 @@
     "test": "npm test -w hear"
   },
   "devDependencies": {
-    "@evenrealities/evenhub-cli": "^0.2.0",
+    "@evenrealities/evenhub-cli": "^0.3.1",
     "@evenrealities/evenhub-simulator": "^0.9.5"
   },
   "license": "MIT"
