@@ -1,7 +1,7 @@
 {
   "name": "hear",
   "private": true,
-  "version": "0.5.8",
+  "version": "0.5.10",
   "type": "module",
   "scripts": {
     "dev": "vite",

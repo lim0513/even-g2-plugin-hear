@@ -8,7 +8,7 @@ The glasses listen to the people around you, [Soniox](https://soniox.com/) trans
 - **Nothing is recorded or stored.** Audio is streamed to Soniox while captions are on and is not kept anywhere by this app.
 - **Any spoken language** is recognised; translate into 60 languages or show the original only.
 - **Optional AI answers (experimental).** Add your own Claude or OpenAI API key and a tap on the glasses sends the last stretch of conversation (text only) to the AI; a short answer appears on the glasses. The Photo button has the AI explain a picture.
-- **Speaker changes are marked.** A line that starts with `•` is a different person talking, on the glasses and on the phone.
+- **Speakers are marked.** On the glasses each person gets their own number at the start of the line (①, ②, ③ …), in the order they first speak, so you can tell who is talking; the phone marks each change of speaker. The marks come from live speaker detection, so they can be wrong when people talk over each other, and the numbering starts again after a pause long enough to reconnect.
 - **The newest words are the brightest.** On the glasses the latest two lines are at full brightness and earlier ones a step dimmer, so your eye lands on what is being said. This can be turned off.
 - **You only pay while people talk.** The connection drops after a quiet period and comes back when someone speaks.
 - **Hear it as well as read it.** A *Read aloud* control on the phone page: *Original* repeats what was said in a clear synthetic voice in the same language (for hearing aids or earphones; works without translation), *Translation* reads in the target language; speech already in that language is read too unless you turn off "Also show speech already in the target language". Voices come from Soniox and are billed separately, about $0.70 per hour.
@@ -77,7 +77,7 @@ Useful while developing (dev server only; all of this is stripped from productio
 | URL parameter | Effect |
 |---|---|
 | `?demo=1` | Scripted fake captions instead of Soniox, so no key is needed and nothing is billed |
-| `?lang=en` / `ja` / `zh` | Force the interface language |
+| `?lang=en` / `ja` / `zh` / `nl` | Force the interface language |
 | `?tr=1` / `?tr=0` | Translation on or off |
 | `?src=1` / `?src=0` | Show or hide the original while translating |
 | `?tiers=1` / `?tiers=0` | Brighter newest two lines on or off, to compare the two glasses layouts |
@@ -102,7 +102,7 @@ Paths are relative to `apps/hear`.
 | `src/ui.ts` | Phone-side page: status, conversation, settings |
 | `ui-test.html`, `src/ui-test.ts` | The phone page in each state without the glasses bridge (dev server only): `/ui-test.html?view=first|live|plain|paused|settings|error|ai&lang=zh` |
 | `src/settings.ts`, `packages/even-kit/src/kv.ts` | Settings model and SDK storage with timeouts |
-| `src/i18n.ts` | Interface strings in three languages |
+| `src/i18n.ts` | Interface strings in four languages |
 | `src/ai.ts` | One question to Claude (Anthropic SDK) or OpenAI (plain fetch, Responses API), streamed back; model lists for both |
 | `src/demo-feed.ts` | Fake Soniox responses for `?demo=1` |
 | `store/` | Store listing text, privacy terms, screenshots |

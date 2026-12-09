@@ -117,6 +117,7 @@ if (import.meta.env.DEV) {
 }
 captions.target = settings.translate ? settings.target : ''
 captions.hideTargetSpeech = !settings.showTargetSpeech
+captions.hideBackchannel = settings.hideBackchannel
 // 开发期 ?demo=1：假字幕、顶栏按「正在听」显示（出商店截图）。生产里恒为 false，整段摇掉
 const demo = import.meta.env.DEV && new URLSearchParams(location.search).has('demo')
 
@@ -648,7 +649,7 @@ function syncSpeaker() {
   // 念什么由手机页上的开关定：原话（不翻译也能用）或全部用目标语言念（只在翻译时有）
   const src = speakMode === 'src'
   const want = !!settings.apiKey && !!speakMode && (src || translating()) && !!audioCtx && mode === 'live'
-  const sig = want ? [settings.apiKey, settings.region, speakMode, settings.target, settings.showTargetSpeech ? 'ts' : '', settings.speakSpeed, JSON.stringify(settings.voices)].join('|') : ''
+  const sig = want ? [settings.apiKey, settings.region, speakMode, settings.target, settings.showTargetSpeech ? 'ts' : '', settings.hideBackchannel ? 'bc' : '', settings.speakSpeed, JSON.stringify(settings.voices)].join('|') : ''
   if (sig === speakerSig) return
   // 开关还开着、只是暂停／安静了：让它把已经听到的念完再关（drain）；用户关了开关或改了设置：立刻停
   if (speaker) { if (!want && speakMode) speaker.drain(); else speaker.stop() }
@@ -660,7 +661,7 @@ function syncSpeaker() {
   const lang = src ? (parseHints(settings.hints)[0] ?? 'en') : settings.target
   speaker = new Speaker(settings.apiKey, lang, settings.voices[lang] ?? voiceFor(lang), audioCtx!, audioOut!, {
     onError: (e) => setNote(e === 'key' ? t('note.speakKey') : e === 'budget' ? t('note.speakBudget') : t('note.speakFail', { e }), 'warn'),
-  }, { what: speakMode || 'dst', targetSpeech: settings.showTargetSpeech, voices: settings.voices, speed: settings.speakSpeed, region: settings.region })
+  }, { what: speakMode || 'dst', targetSpeech: settings.showTargetSpeech, voices: settings.voices, speed: settings.speakSpeed, region: settings.region, hideBackchannel: settings.hideBackchannel })
   speaker.warm()
 }
 
@@ -704,6 +705,7 @@ function applySettings(next: Settings) {
   settings = next
   captions.target = translating() ? settings.target : ''
   captions.hideTargetSpeech = !settings.showTargetSpeech
+  captions.hideBackchannel = settings.hideBackchannel
   if (mode === 'live') {
     if (micChanged) void closeMic().then(openMic)
     if (sessionChanged) void closeSession().then(() => { if (mode === 'live') openSession() })

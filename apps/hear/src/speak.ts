@@ -21,6 +21,9 @@
 //
 // 不读什么：对方说的本来就是目标语言 —— 那种话 Soniox 不出译文（只有原话），这里只读译文，所以自然不读。
 // 另外按 source_language 再挡一道。
+// 附和声（hideBackchannel，和眼镜上「隐藏附和声」同一个开关）：攒出来的一段整段只是「嗯」「是的」「うん」这类应声的就不念
+// （判断在 even-kit/backchannel；上一段是问句时算回答，照念）。为了让一声「嗯。」能单独被认出来，开着时**换了说话人就先把攒着的送出去**
+// —— 不然它太短（不到 CLAUSE_MIN），会粘到下一个人那句话的开头一起念出来。
 //
 // 息屏：iOS 一息屏就把网页的声音停掉（AudioContext 变成 suspended / interrupted），识别和合成却还在跑。
 // 真机实测（0.2.4）：息屏没声，再亮屏就把这期间攒下的声音一下子全放出来（「胡言乱语」），然后又没声。所以：
@@ -33,6 +36,7 @@
 // 宁可漏读，不能越读越落后。
 import type { SonioxResponse } from './captions.ts'
 import { sonioxTtsUrl, type SonioxRegion } from 'even-kit/soniox'
+import { isBackchannel, isQuestion } from 'even-kit/backchannel'
 import { defaultVoice } from './voices.ts'
 
 const RATE = 24000
@@ -56,7 +60,7 @@ const keyInProtocols = (key: string): boolean => /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/
 export const voiceFor = defaultVoice
 
 export type SpeakWhat = 'dst' | 'src'
-export type SpeakerOptions = { what?: SpeakWhat; targetSpeech?: boolean; voices?: Record<string, string>; speed?: number; region?: SonioxRegion }
+export type SpeakerOptions = { what?: SpeakWhat; targetSpeech?: boolean; voices?: Record<string, string>; speed?: number; region?: SonioxRegion; hideBackchannel?: boolean }
 
 export type SpeakerEvents = {
   /** 出错（Key 不对、余额不足、连不上……），给用户看一句 */
@@ -85,6 +89,10 @@ export class Speaker {
   private buf = ''
   /** 念原话时：buf 里这段话是什么语言（识别给的）。换了语言就先把攒着的送出去，一段只用一种声音 */
   private bufLang = ''
+  /** buf 里这段话是谁说的（只在 hideBackchannel 开着时用：换人就先送出去） */
+  private bufSp = ''
+  /** 上一段送出去（或因为是附和声没念）的文字：它是问句的话，紧跟着的「是的」算回答 */
+  private prevText = ''
   /** 等着合成的段落，先进先出 */
   private queue: { text: string; lang: string }[] = []
   /** 正在合成的 stream（同一时间只合成一段，保证念的顺序） */
@@ -117,6 +125,8 @@ export class Speaker {
   private speed: number
   /** Key 所在的 Soniox 区域（设置里存好的），连那个区域的合成地址 */
   private region: SonioxRegion
+  /** 附和声不念，见文件头 */
+  private hideBackchannel: boolean
 
   constructor(apiKey: string, lang: string, voice: string, ctx: AudioContext, out: AudioNode, ev: SpeakerEvents, opts: SpeakerOptions = {}) {
     this.what = opts.what ?? 'dst'
@@ -124,6 +134,7 @@ export class Speaker {
     this.voices = opts.voices ?? {}
     this.speed = Math.max(0.7, Math.min(1.3, opts.speed ?? SPEED))
     this.region = opts.region ?? ''
+    this.hideBackchannel = opts.hideBackchannel ?? false
     this.ctx = ctx
     this.out = out
     ctx.addEventListener('statechange', this.onState)
@@ -148,6 +159,9 @@ export class Speaker {
       const lang = isTr ? this.lang : (t.language ?? '')
       if (this.buf.trim() && lang !== this.bufLang) this.flush()
       this.bufLang = lang
+      const sp = t.speaker ?? ''
+      if (this.hideBackchannel && this.buf.trim() && sp !== this.bufSp) this.flush()
+      this.bufSp = sp
       this.buf += t.text
       const s = this.buf.trim()
       if (CLAUSE_END.test(s) && s.length >= CLAUSE_MIN) this.flush()
@@ -159,6 +173,11 @@ export class Speaker {
     const text = this.buf.trim()
     this.buf = ''
     if (!text) return
+    if (this.hideBackchannel) {
+      const skip = isBackchannel(text) && !isQuestion(this.prevText)
+      this.prevText = text
+      if (skip) { console.log('[tts] 附和声不念「' + text + '」'); return }
+    }
     this.heardAt = performance.now()
     this.queue.push({ text, lang: this.bufLang || this.lang })
     this.pump()

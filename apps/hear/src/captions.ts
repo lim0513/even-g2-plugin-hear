@@ -13,6 +13,8 @@
 // token / 响应的形状在 even-kit/soniox（和 meeting-notes 同一份）
 export type { SonioxToken, SonioxResponse } from 'even-kit/soniox'
 import type { SonioxResponse } from 'even-kit/soniox'
+import { hiddenBackchannels } from 'even-kit/backchannel'
+import { SPEAKER_MARKS } from 'even-kit/speaker-mark'
 
 /** 眼镜那份只留这么多字：眼镜上只看得到最后九行，多了没用 */
 const MAX = 4000
@@ -24,20 +26,38 @@ const PHONE_MAX = 30000
 /**
  * 眼镜上每个人开口的那一行，行首的记号。换人只换行的话，上一个人的话正好写满一行时
  * 根本看不出换了人；折行出来的续行不带记号，所以"带记号＝换了人说话"。
- * 「•」是真机字库验过的（根 CLAUDE.md 的字形表），别换成没验过的符号 —— 缺字形是静默空白。
+ * **每个人一个记号**（0.5.10 起；之前人人都是「•」，只看得出换了人，看不出是谁）：圆圈数字，按这条连接里第一次开口的先后给，
+ * 第十六个人起从头再用（记号表和为什么只到 ⑮ 见 even-kit/speaker-mark）。说话人是 Soniox 实时分出来的，分错了记号也跟着错；
+ * 连接一断重连，编号从头来（见 Captions.mark）。
  */
-export const TURN = '• '
+const MARKS = SPEAKER_MARKS
 const CONTROL = /^<[a-z]+>$/
 /** 停顿超过这么久，后面的话算新的一段对话（AI 上下文从这里重新开始） */
 const LOG_GAP_MS = 45_000
 /** 一段对话最多留这么多字 */
 const LOG_MAX = 2000
 
-// 末尾的换行去掉，不然折行后多出一个空行占掉一行
-const turns = (s: string) => {
-  const body = s.replace(/\n$/, '')
-  // 只有空白的行丢掉：新说话人的头一个 token 有时只是个空格，不丢的话会多出一行光秃秃的「•」（真机截图里出现过）
-  return body ? body.split('\n').filter((l) => l.trim()).map((l) => TURN + l.trimStart()).join('\n') : ''
+/** 字幕流里的一行：一个人连着说的一段 */
+type Line = { sp: string; text: string }
+
+/**
+ * 一栏的各行 → 眼镜上的文字，每行行首带换人的记号。
+ * 只有空白的行丢掉：新说话人的头一个 token 有时只是个空格，不丢的话会多出一行光秃秃的记号（真机截图里出现过）。
+ * hide：整行只是附和声（うん、はい、嗯…，判断在 even-kit/backchannel）的不出；藏掉之后同一个人接着说的话
+ * 接回他上一行，不另起一行 —— 不然「A 说着、B 应一声、A 接着说」里 A 的后半句会顶着一个记号，看着像换了人
+ */
+function turns(lines: Line[], hide: boolean, mark: (sp: string) => string): string {
+  const shown = lines.filter((l) => l.text.trim())
+  const hidden = hide ? hiddenBackchannels(shown.map((l) => l.text)) : []
+  const out: string[] = []
+  let prev: string | null = null
+  shown.forEach((l, i) => {
+    if (hidden[i]) return
+    if (hide && out.length && prev === l.sp) out[out.length - 1] += l.text
+    else out.push(mark(l.sp) + ' ' + l.text.trimStart())
+    prev = l.sp
+  })
+  return out.join('\n')
 }
 
 /** 一条字幕流：定稿文本 + 未定稿尾巴，按说话人换行 */
@@ -48,12 +68,17 @@ class Stream {
   nfFirst = ''
   private speaker = ''
   private nfPrev = ''
+  /** text 里每一行是谁说的（行数＝换行的个数 + 1；text 为空时是空的） */
+  private sps: string[] = []
+  /** nf 里每个换行之后的那一行是谁说的 */
+  private nfSps: string[] = []
 
   /** 每次响应开头：未定稿整组重来 */
-  begin(): void { this.nf = ''; this.nfFirst = ''; this.nfPrev = '' }
+  begin(): void { this.nf = ''; this.nfFirst = ''; this.nfPrev = ''; this.nfSps = [] }
 
   final(sp: string, t: string): void {
-    if (sp !== this.speaker && this.text && !this.text.endsWith('\n')) this.text += '\n'
+    if (!this.text) this.sps = [sp]
+    else if (sp !== this.speaker && !this.text.endsWith('\n')) { this.text += '\n'; this.sps.push(sp) }
     this.speaker = sp
     this.text += t
   }
@@ -65,7 +90,7 @@ class Stream {
   nonFinal(sp: string, t: string): void {
     const all = this.text + this.nf
     if (!this.nf) this.nfFirst = sp
-    if (all && !all.endsWith('\n') && sp !== (this.nf ? this.nfPrev : this.speaker)) this.nf += '\n'
+    if (all && !all.endsWith('\n') && sp !== (this.nf ? this.nfPrev : this.speaker)) { this.nf += '\n'; this.nfSps.push(sp) }
     this.nfPrev = sp
     this.nf += t
   }
@@ -74,8 +99,22 @@ class Stream {
   trim(max: number): number {
     const over = this.text.length - max
     if (over <= 0) return 0
+    this.sps.splice(0, this.text.slice(0, over).split('\n').length - 1)
     this.text = this.text.slice(over)
     return over
+  }
+
+  /** 从 cut 开始的各行（cut 落在一行中间时，头一行是那一行剩下的部分），带说话人。withNf：接上未定稿的尾巴 */
+  lines(cut: number, withNf: boolean): Line[] {
+    const nf = withNf ? this.nf : ''
+    const sps = this.text ? [...this.sps] : []
+    if (nf) {
+      if (!this.text) sps.push(this.nfFirst)   // 还没有定稿的字：未定稿的头一行就是第一行
+      sps.push(...this.nfSps)
+    }
+    const all = this.text + nf
+    const skip = all.slice(0, cut).split('\n').length - 1
+    return all.slice(cut).split('\n').map((text, i) => ({ sp: sps[skip + i] ?? '', text }))
   }
 }
 
@@ -84,7 +123,7 @@ type Side = 'src' | 'dst'
 /**
  * 手机记录里的一段。
  *   say：一个人连着说的一段话 —— src 原话，dst 它的译文（没开翻译时 dst 为空；别人直接说目标语言时只有 dst）；
- *        turn＝和上一段发言不是同一个人（手机上在这段前面画「•」，和眼镜上换人的记号一样）
+ *        turn＝和上一段发言不是同一个人（手机上在这段前面画一道短线；眼镜上是每人一个圆圈数字，见 MARKS）
  *   ai： 插进来的 AI 回答
  */
 export type Item =
@@ -120,6 +159,11 @@ export class Captions {
    * 只在 target 非空时起作用
    */
   hideTargetSpeech = false
+  /**
+   * 附和声（整段只有「うん」「はい」「嗯」这类应声的话）**眼镜上**不显示。手机上的记录、给 AI 的上下文照常保留。
+   * 原文、译文两栏各自按自己那一栏的文字判断（两栏是各滚各的两条流，行和行对不上）
+   */
+  hideBackchannel = false
   /** 最近一次有定稿内容到达的时间 */
   lastAt = 0
 
@@ -153,6 +197,7 @@ export class Captions {
     for (const t of res.tokens) {
       if (CONTROL.test(t.text)) continue   // <end> <fin> 等控制 token 不是内容
       const sp = `${segment}.${t.speaker ?? ''}`
+      if (t.is_final) this.assignMark(sp)
       const isTr = t.translation_status === 'translation'
       const inTarget = t.translation_status === 'none' && !!this.target && t.language === this.target
       const side: Side = isTr || inTarget ? 'dst' : 'src'
@@ -240,6 +285,30 @@ export class Captions {
 
   // ── 眼镜 ──
 
+  /** 说话人 → 第几个记号 */
+  private markNo = new Map<string, number>()
+  /** 连接（段号）→ 这条连接里已经给出去几个记号 */
+  private markSeg = new Map<string, number>()
+
+  /**
+   * 有定稿的话进来才给记号：未定稿 token 的说话人会短暂跳变，让它们也占记号的话，一个闪过的「第三个人」会把后面的人往后挤。
+   * **每条连接各自从第一个记号给起**：新连接的说话人编号从 1 重来，谁是谁对不上，接着往后排只会越排越多；
+   * 所以安静后重连、断线重连之后，同一个人的记号可能变（先开口的是「①」）。屏幕上旧的行照旧用它当时的记号
+   */
+  private assignMark(sp: string): void {
+    if (this.markNo.has(sp)) return
+    const seg = sp.slice(0, sp.indexOf('.'))
+    const n = this.markSeg.get(seg) ?? 0
+    this.markNo.set(sp, n)
+    this.markSeg.set(seg, n + 1)
+  }
+
+  /** 这个人的记号。还没有定稿的话的人（只在未定稿里出现）先用下一个要给出去的 */
+  private mark(sp: string): string {
+    const n = this.markNo.get(sp) ?? this.markSeg.get(sp.slice(0, sp.indexOf('.'))) ?? 0
+    return MARKS[n % MARKS.length]
+  }
+
   private nfSig(): string { return this.glass.src.nf.trim() + '|' + this.glass.dst.nf.trim() }
 
   /** 眼镜上的原文：上次清屏之后的，不含被藏掉的话 */
@@ -249,7 +318,7 @@ export class Captions {
 
   private glassText(k: Side): string {
     const s = this.glass[k]
-    return turns((s.text.slice(this.cut[k]) + (this.staleNf ? '' : s.nf)).replace(/^\n/, ''))
+    return turns(s.lines(this.cut[k], !this.staleNf), this.hideBackchannel, (sp) => this.mark(sp))
   }
 
   /**

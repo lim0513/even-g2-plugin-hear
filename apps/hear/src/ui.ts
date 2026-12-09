@@ -4,7 +4,7 @@
 //   上面固定：名字 + 版本号、一句话的状态（前面的记号和眼镜顶栏上的一模一样）、三个按钮（开始/暂停、清空眼镜、设置）
 //   下面一截，三选一：
 //     first   第一次打开、还没有 Soniox Key：只放「填 Key，保存并开始」这一件事
-//     log     对话记录，不套框，铺满。正在说的那一句是整页最大的字；换了人说话前面有「•」（和眼镜上同一个记号）
+//     log     对话记录，不套框，铺满。正在说的那一句是整页最大的字；换了人说话前面有一道短线（眼镜上是每人一个圆圈数字）
 //     sheet   设置。暂停后才进得来；分组，只有两个选择的用开关或二选一；「保存」吸在标题旁边
 //
 // 配色照 Even 给手机页的规范：底 #111111、强调色 #FEF991 只给「现在要点的按钮」和「开着」。
@@ -183,6 +183,7 @@ export function mountUi(settings: Settings, h: UiHandlers) {
         ${line(t('lite.show'), '', seg('liteShow', settings.liteShow, [['dst', t('lite.dst')], ['src', t('lite.src')]]))}
         ${line(t('showSrc'), t('showSrc.one'), sw('showSrc', settings.showSource), 'showSrc')}
         ${line(t('tiers'), t('tiers.hint'), sw('tiers', settings.tiers), 'tiers')}
+        ${line(t('bc'), t('bc.one'), sw('bc', settings.hideBackchannel), 'bc')}
         ${line(t('clearSec'), t('clearSec.hint'), `<input id="clearSec" class="num" type="number" inputmode="numeric" min="0" max="600" step="1" value="${settings.clearSec}" />`, 'clearSec')}
       </div>
 
@@ -371,6 +372,7 @@ export function mountUi(settings: Settings, h: UiHandlers) {
       terms: $<HTMLInputElement>('terms').value.trim(),
       translationTerms: $<HTMLTextAreaElement>('tt').value.trim(),
       tiers: tiers.checked,
+      hideBackchannel: $<HTMLInputElement>('bc').checked,
       lite: lite.checked,
       liteRows: Math.max(1, Math.min(6, Number(liteRows.value) || 3)),
       liteShow: picked('liteShow') === 'src' ? 'src' : 'dst',

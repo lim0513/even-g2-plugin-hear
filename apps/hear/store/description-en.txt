@@ -7,8 +7,8 @@ REQUIREMENTS
 HOW IT WORKS
 - Glasses: long-press = start / pause / resume; double-tap = exit.
 - Any spoken language is recognised; translate into 60 languages, or show the original only.
-- A new line whenever the speaker changes.
+- Each speaker gets a number (①, ②, ③ …) at the start of their line, so you can tell who is talking.
 - Stops listening after a quiet period and reconnects when someone speaks, so you only pay while people talk.
 
-Interface in 中文, 日本語 and English.
+Interface in 中文, 日本語, English and Nederlands (beta).
 Free and open source. Support: https://ko-fi.com/lim0513

@@ -26,6 +26,11 @@ export type Settings = {
    */
   showTargetSpeech: boolean
   /**
+   * 眼镜上不显示附和声（整段只有「うん」「はい」「嗯」的话，见 even-kit/backchannel）。手机上的记录照常保留。
+   * 默认关：这是听障辅助，听不见的人未必想让程序替他决定哪句不重要
+   */
+  hideBackchannel: boolean
+  /**
    * 端点检测：开＝一句话一停下 Soniox 就定稿，字幕和译文出得快；关＝多等一会儿，由我们在停顿后发定稿指令，
    * 说话人区分更准、不容易把一句话从中间断开，代价是每句话的结尾晚一秒多（默认。实际用下来快慢差得不多，准更要紧）
    */
@@ -90,6 +95,7 @@ export const DEFAULTS: Settings = {
   translate: false,
   showSource: true,
   showTargetSpeech: true,
+  hideBackchannel: false,
   endpoint: false,
   pauseSec: 1.2,
   epV: 2,

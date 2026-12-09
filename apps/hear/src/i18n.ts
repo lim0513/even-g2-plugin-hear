@@ -140,6 +140,8 @@ const D: Record<string, Row> = {
   'grp.conn': { zh: '连接与费用', ja: '接続と料金', en: 'Connection and cost', nl: 'Verbinding en kosten' },
   'grp.key': { zh: 'Key 与界面语言', ja: 'Key と表示言語', en: 'Key and language', nl: 'Sleutel en taal' },
   'showSrc.one': { zh: '开：3 行原话 + 6 行译文。关：9 行都是译文。', ja: 'オン：原文 3 行 + 訳文 6 行。オフ：9 行すべて訳文。', en: 'On: 3 lines original + 6 translation. Off: all 9 lines translation.', nl: 'Aan: 3 regels origineel + 6 vertaling. Uit: alle 9 regels vertaling.' },
+  'bc': { zh: '隐藏附和声', ja: '相槌を隠す', en: 'Hide short replies', nl: 'Korte reacties verbergen' },
+  'bc.one': { zh: '整句只有「うん」「はい」「嗯」这类应声的话不上眼镜，朗读时也不念；问句后面的回答照常显示。手机上照常保留。支持日、中、英、韩。', ja: '「うん」「はい」だけの発話をグラスに出さず、読み上げでも読みません。質問への返事は表示します。スマホの字幕には残ります。日本語・中国語・英語・韓国語に対応。', en: 'Turns that are only "uh-huh", うん or はい stay off the glasses and are not read aloud; answers to a question still show. The phone still keeps them. Japanese, Chinese, English and Korean.', nl: 'Beurten met alleen "uh-huh", うん of はい komen niet op de bril en worden niet voorgelezen; antwoorden op een vraag wel. De telefoon bewaart ze. Japans, Chinees, Engels en Koreaans.' },
   'tgtSpeech.one': { zh: '关掉后只是眼镜上不显示（朗读译文时也不念），手机上照常保留。', ja: 'オフにしてもスマホの字幕には残ります（グラスに出さず、訳文の読み上げでも読みません）。', en: 'When off it is only left off the glasses (and not read aloud in Translation mode); the phone still keeps it.', nl: 'Uit betekent alleen niet op de bril (en niet voorgelezen in de stand Vertaling); de telefoon bewaart het wel.' },
   'endpoint.acc': { zh: '准', ja: '正確', en: 'Accurate', nl: 'Nauwkeurig' },
   'endpoint.fast': { zh: '快', ja: '速い', en: 'Fast', nl: 'Snel' },
